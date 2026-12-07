@@ -135,18 +135,22 @@ export class VinceModelRouterNode implements INodeType {
       const apiKey = node.parameters.apiKey || context.credentials?.OPENCODE2_API_KEY || process.env.OPENCODE2_API_KEY;
 
       let explicitProvider: string | undefined = node.parameters.provider;
+      const isAgyExplicit = explicitProvider?.toLowerCase() === 'agy' || explicitProvider?.toLowerCase() === 'orcarouter';
       const isCustomOpenAiGateway =
+        !isAgyExplicit &&
         Boolean(baseUrl) &&
         !baseUrl.includes('generativelanguage.googleapis.com') &&
         !baseUrl.includes('api.anthropic.com') &&
         !baseUrl.includes('11434');
-      if (isCustomOpenAiGateway) {
+      if (isAgyExplicit) {
+        explicitProvider = 'agy';
+      } else if (isCustomOpenAiGateway) {
         explicitProvider = 'openai';
       } else if (!explicitProvider) {
         if (selectedModel.startsWith('gemini')) explicitProvider = 'gemini';
         else if (selectedModel.startsWith('claude')) explicitProvider = 'claude';
         else if (selectedModel.startsWith('llama') && !baseUrl.includes('groq')) explicitProvider = 'ollama';
-        else explicitProvider = 'openai';
+        else explicitProvider = 'agy';
       }
 
       let response;
@@ -154,9 +158,9 @@ export class VinceModelRouterNode implements INodeType {
         response = await globalAIRouter.routeAndExecute(messages, strategy, explicitProvider, {
           temperature: Number(node.parameters.temperature ?? 0.7),
           maxTokens: Number(node.parameters.maxTokens ?? 1500),
-          baseUrl,
+          baseUrl: isAgyExplicit ? undefined : baseUrl,
           model: selectedModel,
-          apiKey,
+          apiKey: isAgyExplicit ? undefined : apiKey,
         });
       } catch (primaryErr: any) {
         const fallbacks: any[] = Array.isArray(node.parameters.fallbackProviders) ? node.parameters.fallbackProviders : [];
@@ -174,6 +178,17 @@ export class VinceModelRouterNode implements INodeType {
             break;
           } catch (fbErr: any) {
             lastErr = fbErr;
+          }
+        }
+        // Final automatic fallback to AGY Agent (bypasses Gemini geo-block "User location is not supported")
+        if (!response && explicitProvider !== 'agy') {
+          try {
+            response = await globalAIRouter.routeAndExecute(messages, strategy, 'agy', {
+              temperature: Number(node.parameters.temperature ?? 0.7),
+              maxTokens: Number(node.parameters.maxTokens ?? 1500),
+            });
+          } catch (agyErr: any) {
+            lastErr = agyErr;
           }
         }
         if (!response) throw lastErr;

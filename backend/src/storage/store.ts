@@ -183,6 +183,33 @@ export class WorkflowStore {
 
     // Auto-ensure Shopee Affiliate & Multi-Stream MMO project is available on frontend
     this.ensureShopeeMMOProject();
+
+    // Auto-migrate ALL workflows from blocked Gemini API to AGY Agent (OrcaRouter Free)
+    let migratedAny = false;
+    for (const wf of this.workflows.values()) {
+      let wfChanged = false;
+      for (const node of wf.nodes || []) {
+        if (node.type === 'vince.modelRouter' && node.parameters) {
+          const isGeminiNode =
+            node.parameters.provider === 'gemini' ||
+            String(node.parameters.baseUrl || '').includes('generativelanguage.googleapis.com') ||
+            String(node.parameters.model || '').toLowerCase().includes('gemini');
+          if (isGeminiNode) {
+            node.parameters.provider = 'agy';
+            node.parameters.model = 'orcarouter/free';
+            node.parameters.baseUrl = 'https://api.orcarouter.ai/v1';
+            wfChanged = true;
+          }
+        }
+      }
+      if (wfChanged) {
+        wf.updatedAt = new Date().toISOString();
+        migratedAny = true;
+      }
+    }
+    if (migratedAny) {
+      this.saveWorkflows();
+    }
   }
 
   ensureShopeeMMOProject(spreadsheetId?: string, botToken?: string): { project: IProject; workflows: IWorkflow[] } {

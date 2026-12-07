@@ -27,7 +27,25 @@ class AgyAgentProvider implements IAIProvider {
     const creds = globalWorkflowStore.getCredentials() || {};
     const agyUrl = String(options?.baseUrl || creds.AGY_BASE_URL || process.env.AGY_BASE_URL || '').trim();
     const agyKey = String(options?.apiKey || creds.AGY_API_KEY || process.env.AGY_API_KEY || '').trim();
-    const orcaKey = String(creds.ORCAROUTER_API_KEY || process.env.ORCAROUTER_API_KEY || '').trim();
+    let orcaKey = String(creds.ORCAROUTER_API_KEY || process.env.ORCAROUTER_API_KEY || '').trim();
+    if (!orcaKey) {
+      for (const wf of globalWorkflowStore.getWorkflows()) {
+        for (const n of wf.nodes || []) {
+          const k = String(n.parameters?.apiKey || '').trim();
+          if (k.startsWith('sk-orca-')) {
+            orcaKey = k;
+            break;
+          }
+          const fbs = Array.isArray(n.parameters?.fallbackProviders) ? n.parameters.fallbackProviders : [];
+          const foundFb = fbs.find((f: any) => String(f?.apiKey || '').trim().startsWith('sk-orca-'));
+          if (foundFb?.apiKey) {
+            orcaKey = String(foundFb.apiKey).trim();
+            break;
+          }
+        }
+        if (orcaKey) break;
+      }
+    }
     const orcaUrl = String(creds.ORCAROUTER_BASE_URL || process.env.ORCAROUTER_BASE_URL || 'https://api.orcarouter.ai/v1').trim();
 
     const candidates: Array<{ baseUrl: string; apiKey: string; model: string }> = [];
@@ -58,6 +76,12 @@ class AgyAgentProvider implements IAIProvider {
         model: 'crouton-alpha-free',
       });
     }
+    // Zero-key, geo-unrestricted public OpenAI-compatible rescue so Telegram Bot NEVER crashes on Render EU/SG IP
+    candidates.push({
+      baseUrl: 'https://text.pollinations.ai/openai',
+      apiKey: 'free-public-agy',
+      model: 'openai',
+    });
 
     let lastErr: any = null;
     for (const c of candidates) {
@@ -123,7 +147,19 @@ export class AIModelRouter {
   ): Promise<ILLMResponse> {
     const exp = explicitProvider?.toLowerCase();
     if (exp && this.providers.has(exp)) {
-      return this.providers.get(exp)!.chat(messages, options);
+      try {
+        return await this.providers.get(exp)!.chat(messages, options);
+      } catch (err: any) {
+        // Automatic fallback to AGY Agent when Gemini is geo-blocked ("User location is not supported") or fails
+        if (exp !== 'agy' && this.providers.has('agy')) {
+          console.warn(`[AI Router] Explicit provider "${exp}" failed (${err.message}). Falling back to AGY Agent...`);
+          return await this.providers.get('agy')!.chat(messages, {
+            temperature: options?.temperature,
+            maxTokens: options?.maxTokens,
+          });
+        }
+        throw err;
+      }
     }
     if (options?.baseUrl) {
       return this.providers.get('openai')!.chat(messages, options);
