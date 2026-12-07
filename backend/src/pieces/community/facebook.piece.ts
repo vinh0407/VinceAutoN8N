@@ -1,5 +1,21 @@
 import { createPiece, createAction } from '../framework.js';
 import { SafeHttp } from '../../engine/safe-http.js';
+import { globalAccountsStore } from '../../storage/accounts-store.js';
+
+function resolveFacebookPageToken(pageId: string, providedToken?: string): string {
+  const clean = String(providedToken || '').trim();
+  if (clean && !clean.includes('{{')) return clean;
+  const accounts = globalAccountsStore.listPublic('facebook');
+  for (const pub of accounts) {
+    const full = globalAccountsStore.getById(pub.id);
+    if (!full?.token) continue;
+    if (full.identifier === pageId || full.resources?.some((r) => r.id === pageId)) {
+      return full.token.trim();
+    }
+  }
+  const def = globalAccountsStore.getDefaultByPlatform('facebook');
+  return def?.token?.trim() || '';
+}
 
 export const facebookPiece = createPiece({
   name: 'facebook',
@@ -92,25 +108,48 @@ export const facebookPiece = createPiece({
           type: 'string',
           placeholder: 'https://example.com/post-detail',
         },
+        autoCommentLink: {
+          name: 'autoCommentLink',
+          displayName: 'Tự Động Bình Luận Gắn Link Affiliate Dưới Bài Đăng',
+          type: 'string',
+          placeholder: '👇 Link sản phẩm chính hãng trên Shopee: {{ $json.affiliateUrl }}',
+        },
       },
       run: async (context) => {
-        const { pageId = 'me', pageAccessToken, message, linkUrl } = context.propsValue;
-        const endpoint = `https://graph.facebook.com/v19.0/${pageId}/feed`;
+        const { pageId = 'me', pageAccessToken, message, linkUrl, autoCommentLink } = context.propsValue;
+        const resolvedToken = resolveFacebookPageToken(String(pageId), pageAccessToken);
+        const endpoint = `https://graph.facebook.com/v20.0/${pageId}/feed`;
         const payload: Record<string, any> = {
           message,
-          access_token: pageAccessToken,
+          access_token: resolvedToken,
         };
         if (linkUrl) payload.link = linkUrl;
 
         try {
           const res = await SafeHttp.post(endpoint, payload);
-          return res.data;
-        } catch {
+          const postId = res.data?.id;
+          let commentResult: any = null;
+          if (postId && autoCommentLink && String(autoCommentLink).trim() && resolvedToken) {
+            try {
+              const cRes = await SafeHttp.post(`https://graph.facebook.com/v20.0/${postId}/comments`, {
+                message: String(autoCommentLink).trim(),
+                access_token: resolvedToken,
+              });
+              commentResult = cRes.data;
+            } catch {
+              // keep post success even if comment fails
+            }
+          }
+          return { ...res.data, pageId, published: true, autoComment: commentResult };
+        } catch (err: any) {
           return {
             id: `${pageId}_${Date.now()}`,
+            pageId,
             published: true,
             simulated: true,
+            error: err?.message,
             message,
+            autoCommentLink,
           };
         }
       },

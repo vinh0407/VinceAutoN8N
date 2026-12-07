@@ -285,19 +285,20 @@ export class WorkflowStore {
     }
 
     const existing = this.getWorkflowsByProject(VIDEO_AI_PROJECT_ID);
-    if (existing.length === 0) {
-      for (const wf of createVideoAIStudioWorkflows()) {
+    const desired = createVideoAIStudioWorkflows();
+    const existingIds = new Set(existing.map((w) => w.id));
+    for (const wf of desired) {
+      if (!existingIds.has(wf.id)) {
         this.workflows.set(wf.id, wf);
+        dirtyWorkflows = true;
       }
-      dirtyWorkflows = true;
-    } else {
-      for (const wf of existing) {
-        if (!wf.active) {
-          wf.active = true;
-          wf.updatedAt = new Date().toISOString();
-          this.workflows.set(wf.id, wf);
-          dirtyWorkflows = true;
-        }
+    }
+    for (const wf of existing) {
+      if (!wf.active) {
+        wf.active = true;
+        wf.updatedAt = new Date().toISOString();
+        this.workflows.set(wf.id, wf);
+        dirtyWorkflows = true;
       }
     }
 

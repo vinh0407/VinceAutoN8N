@@ -301,5 +301,202 @@ export function createVideoAIStudioWorkflows(): IWorkflow[] {
       createdAt: now,
       updatedAt: now,
     },
+
+    // 5. Fanpage "Loài mèo gắn link" — Video Mèo Viral + Tự Gắn Link Shopee Affiliate
+    {
+      id: 'wf_vid_05_page_meo_cat_videos',
+      name: '🐱 5. Page "Loài mèo gắn link" — Video Mèo Viral + Tự Gắn Link Shopee',
+      description:
+        'Chuyên cho Fanpage Loài mèo gắn link (ID: 1282948524895927): Tạo/tổng hợp video con mèo dễ thương & hài hước (Google Veo 3 hoặc link mèo gửi qua Telegram) -> AGY Agent viết caption siêu cuốn -> Tự gắn Link Shopee Affiliate đồ thú cưng (sub_id=page_meo) vào bài đăng + bình luận đầu tiên!',
+      projectId: VIDEO_AI_PROJECT_ID,
+      active: true,
+      nodes: [
+        {
+          id: 'cat_1_cron',
+          name: 'Lịch Đăng Video Mèo (11:30 & 19:30 Hàng Ngày)',
+          type: 'trigger.cron',
+          position: [80, 220],
+          parameters: {
+            cronExpression: '30 11,19 * * *',
+            timezone: 'Asia/Ho_Chi_Minh',
+          },
+        },
+        {
+          id: 'cat_2_aff',
+          name: 'Tự Tạo Link Shopee Affiliate Đồ Mèo (sub_id=page_meo)',
+          type: 'automation.code',
+          position: [360, 220],
+          parameters: {
+            code: `const rawLink = $json.rawUrl || 'https://shopee.vn/search?keyword=do+choi+cho+meo+hat+meo';
+const subId = 'page_meo_' + new Date().toISOString().slice(0, 10).replace(/-/g, '');
+const affiliateUrl = 'https://s.shopee.vn/an_redir?origin_link=' + encodeURIComponent(rawLink) + '&affiliate_id=vinceauto_aff&sub_id=' + subId;
+return {
+  ...$json,
+  pageId: '1282948524895927',
+  pageName: 'Loài mèo gắn link',
+  subId,
+  affiliateUrl,
+  topic: $json.instruction || 'Chú mèo mướp béo ú biểu cảm hài hước đòi ăn pate và chơi cần câu mèo siêu dễ thương',
+};`,
+          },
+        },
+        {
+          id: 'cat_3_agy',
+          name: 'AGY Agent: Viết Caption Mèo Viral & Prompt Veo 3',
+          type: 'vince.modelRouter',
+          position: [650, 220],
+          parameters: {
+            provider: 'agy',
+            model: 'orcarouter/free',
+            baseUrl: 'https://api.orcarouter.ai/v1',
+            prompt:
+              'Viết 1 caption ngắn gọn hài hước cho Fanpage "Loài mèo gắn link" về video con mèo: "{{ $json.topic }}". Kêu gọi người xem bấm vào link dưới bình luận để sắm đồ/pate/cát mèo giá hời trên Shopee + kèm 4 hashtag #loaimeo #meocute #bossmeo #shopee.',
+          },
+        },
+        {
+          id: 'cat_4_veo',
+          name: 'Google Veo 3: Tạo Video Con Mèo 9:16',
+          type: 'vince.googleVeo',
+          position: [940, 220],
+          parameters: {
+            mode: 'entertainment_video',
+            model: 'veo-3.0-generate-preview',
+            aspectRatio: '9:16',
+            durationSeconds: 8,
+            prompt: 'Cute chubby funny tabby cat acting dramatic wanting treats, Pixar cinematic 4K, 9:16 vertical, viral TikTok/Reels style. {{ $json.topic }}',
+          },
+        },
+        {
+          id: 'cat_5_fb',
+          name: 'Facebook Page "Loài mèo gắn link": Đăng Bài + Tự Gắn Link Shopee',
+          type: 'piece.facebook.publish_page_post',
+          position: [1230, 220],
+          parameters: {
+            pageId: '1282948524895927',
+            message: '{{ $json.aiResponse || $json.topic }}\n\n🐱 Đồ cho boss mèo đang sale mạnh tại đây: {{ $json.affiliateUrl }}',
+            autoCommentLink: '👇 Link Shopee đồ chơi / pate / cát mèo chính hãng đang giảm giá: {{ $json.affiliateUrl }}',
+          },
+        },
+        {
+          id: 'cat_6_tg',
+          name: 'Telegram: Báo Đã Đăng Video Mèo Kèm Link Affiliate',
+          type: 'vince.telegram',
+          position: [1520, 220],
+          parameters: {
+            botToken: '{{ $env.VIDEO_AI_TELEGRAM_BOT_TOKEN || $env.TELEGRAM_BOT_TOKEN }}',
+            chatId: '1869249751',
+            message:
+              '🐱 Đã đăng bài lên Fanpage *Loài mèo gắn link* + tự bình luận gắn Link Shopee!\n🔗 {{ $json.affiliateUrl }}\n🎬 Veo 3 Studio: {{ $json.studioDirectUrl }}',
+          },
+        },
+      ],
+      connections: [
+        { source: 'cat_1_cron', target: 'cat_2_aff' },
+        { source: 'cat_2_aff', target: 'cat_3_agy' },
+        { source: 'cat_3_agy', target: 'cat_4_veo' },
+        { source: 'cat_4_veo', target: 'cat_5_fb' },
+        { source: 'cat_5_fb', target: 'cat_6_tg' },
+      ],
+      createdAt: now,
+      updatedAt: now,
+    },
+
+    // 6. Fanpage "Tiểu Vinh review" — Video AI / Dịch Video Trung Quốc / Review Phim + Tự Gắn Link Affiliate
+    {
+      id: 'wf_vid_06_page_tieu_vinh_review',
+      name: '🎬 6. Page "Tiểu Vinh review" — Video AI / Dịch Trung Quốc / Review Phim + Gắn Link',
+      description:
+        'Chuyên cho Fanpage Tiểu Vinh review (ID: 1357489464122442): Cắt ghép video Trung Quốc (Douyin/YouTube) hoặc tạo Video AI Veo 3 -> AGY Agent tự dịch thuật tiếng Trung sang tiếng Việt giọng review phim cuốn hút -> Tự gắn Link Shopee Affiliate (sub_id=page_tieuvinh) vào bài đăng & bình luận đầu tiên!',
+      projectId: VIDEO_AI_PROJECT_ID,
+      active: true,
+      nodes: [
+        {
+          id: 'tv_1_cron',
+          name: 'Lịch Đăng Review / Video AI (12:00 & 20:30 Hàng Ngày)',
+          type: 'trigger.cron',
+          position: [80, 220],
+          parameters: {
+            cronExpression: '0 12,20 * * *',
+            timezone: 'Asia/Ho_Chi_Minh',
+          },
+        },
+        {
+          id: 'tv_2_aff',
+          name: 'Tự Tạo Link Shopee Affiliate (sub_id=page_tieuvinh)',
+          type: 'automation.code',
+          position: [360, 220],
+          parameters: {
+            code: `const rawLink = $json.rawUrl || 'https://shopee.vn/search?keyword=may+chieu+mini+tai+nghe+bluetooth';
+const subId = 'page_tieuvinh_' + new Date().toISOString().slice(0, 10).replace(/-/g, '');
+const affiliateUrl = 'https://s.shopee.vn/an_redir?origin_link=' + encodeURIComponent(rawLink) + '&affiliate_id=vinceauto_aff&sub_id=' + subId;
+return {
+  ...$json,
+  pageId: '1357489464122442',
+  pageName: 'Tiểu Vinh review',
+  subId,
+  affiliateUrl,
+  sourceContent: $json.instruction || 'Review phim hành động viễn tưởng / dịch video công nghệ Trung Quốc cực cuốn',
+};`,
+          },
+        },
+        {
+          id: 'tv_3_cut',
+          name: 'Cắt Ghép Video 9:16 (Nếu Có Link YouTube/Video)',
+          type: 'vince.videoEditor',
+          position: [650, 220],
+          parameters: {
+            mode: 'cut_vertical_tiktok',
+            youtubeUrl: '{{ $json.videoUrl || $json.url || "" }}',
+            startTime: '00:00:05',
+            endTime: '00:00:45',
+          },
+        },
+        {
+          id: 'tv_4_agy',
+          name: 'AGY Agent: Dịch Trung-Việt / Viết Kịch Bản Review Phim & Caption',
+          type: 'vince.modelRouter',
+          position: [940, 220],
+          parameters: {
+            provider: 'agy',
+            model: 'orcarouter/free',
+            baseUrl: 'https://api.orcarouter.ai/v1',
+            prompt:
+              'Bạn là biên tập viên của Fanpage "Tiểu Vinh review". Hãy dịch/viết lại nội dung sau theo phong cách review phim & video Trung Quốc cực cuốn, tạo tò mò 3 giây đầu (Hook), kết bài tự nhiên dẫn người xem bấm link đồ công nghệ/phụ kiện xem phim ở bình luận ghim: "{{ $json.sourceContent }}". Thêm hashtag #tieuvinhreview #reviewphim #videoai #shopee.',
+          },
+        },
+        {
+          id: 'tv_5_fb',
+          name: 'Facebook Page "Tiểu Vinh review": Đăng Bài + Tự Gắn Link Shopee',
+          type: 'piece.facebook.publish_page_post',
+          position: [1240, 220],
+          parameters: {
+            pageId: '1357489464122442',
+            message: '{{ $json.aiResponse || $json.sourceContent }}\n\n🎬 Món đồ hot xuất hiện trong video (đang sale Shopee): {{ $json.affiliateUrl }}',
+            autoCommentLink: '👇 Link mua đồ công nghệ / máy chiếu mini / tai nghe chính hãng trên Shopee: {{ $json.affiliateUrl }}',
+          },
+        },
+        {
+          id: 'tv_6_tg',
+          name: 'Telegram: Báo Đã Đăng Page Tiểu Vinh Review',
+          type: 'vince.telegram',
+          position: [1530, 220],
+          parameters: {
+            botToken: '{{ $env.VIDEO_AI_TELEGRAM_BOT_TOKEN || $env.TELEGRAM_BOT_TOKEN }}',
+            chatId: '1869249751',
+            message:
+              '🎬 Đã đăng bài lên Fanpage *Tiểu Vinh review* + tự bình luận gắn Link Shopee Affiliate!\n🔗 {{ $json.affiliateUrl }}',
+          },
+        },
+      ],
+      connections: [
+        { source: 'tv_1_cron', target: 'tv_2_aff' },
+        { source: 'tv_2_aff', target: 'tv_3_cut' },
+        { source: 'tv_3_cut', target: 'tv_4_agy' },
+        { source: 'tv_4_agy', target: 'tv_5_fb' },
+        { source: 'tv_5_fb', target: 'tv_6_tg' },
+      ],
+      createdAt: now,
+      updatedAt: now,
+    },
   ];
 }
