@@ -23,6 +23,8 @@ import { VinceAgentManagerNode } from './vince-agent-manager.node.js';
 import { VinceScraperNode } from './vince-scraper.node.js';
 import { VinceTelegramNode } from './vince-telegram.node.js';
 import { VinceZoneNode } from './vince-zone.node.js';
+import { VinceGoogleVeoNode } from './vince-google-veo.node.js';
+import { VinceVideoEditorNode } from './vince-video-editor.node.js';
 
 // Pieces
 import { vinceLeadGenPiece } from '../pieces/community/vince-lead-gen.piece.js';
@@ -94,6 +96,8 @@ export class NodeRegistry {
     this.register(new VinceScraperNode());
     this.register(new VinceTelegramNode());
     this.register(new VinceZoneNode());
+    this.register(new VinceGoogleVeoNode());
+    this.register(new VinceVideoEditorNode());
   }
 
   register(nodeType: INodeType) {

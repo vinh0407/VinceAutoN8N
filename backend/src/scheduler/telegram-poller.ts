@@ -538,6 +538,31 @@ export class TelegramPollingManager {
         ]);
         return true;
       }
+      if (action === 'yt_cut_video' || action === 'yt_extract_audio') {
+        const ctx = this.lastLinkContext.get(chatKey);
+        if (!ctx?.videoUrl) {
+          await answerCb('Chưa có link YouTube');
+          await reply('⚠️ Hãy gửi link YouTube trước rồi bấm lại nút này.');
+          return true;
+        }
+        const targetId = action === 'yt_extract_audio' ? 'wf_vid_04_youtube_extract_audio' : 'wf_vid_03_youtube_cut_tiktok_ads';
+        const targetWf =
+          globalWorkflowStore.getWorkflow(targetId) ||
+          globalWorkflowStore.getWorkflows().find((w) => w.nodes.some((n) => n.type === 'vince.videoEditor'));
+        if (!targetWf) {
+          await answerCb('Không tìm thấy workflow cắt YouTube');
+          return true;
+        }
+        await answerCb(action === 'yt_extract_audio' ? 'Đang tách âm thanh MP3...' : 'Đang cắt ngắn 9:16 TikTok Ads...');
+        await runWorkflowAndReport(targetWf, {
+          videoUrl: ctx.videoUrl,
+          url: ctx.videoUrl,
+          instruction: ctx.instruction,
+          editMode: action === 'yt_extract_audio' ? 'extract_audio' : 'cut_vertical_tiktok',
+          chatId: String(payload.chatId || chatKey),
+        });
+        return true;
+      }
       if (action === 'run' && wf) {
         await answerCb('Đang chạy...');
         await runWorkflowAndReport(wf);
@@ -829,6 +854,33 @@ export class TelegramPollingManager {
         return true;
       }
 
+      if (cmd === 'videoqc' || cmd === 'taovideo' || cmd === 'veo' || cmd === 'videogiaitri' || cmd === 'giaitri') {
+        const isEnt = cmd === 'videogiaitri' || cmd === 'giaitri';
+        if (!arg) {
+          await reply(
+            isEnt
+              ? '🍿 Cách dùng: `/videogiaitri Mèo béo nấu phở phong cách Pixar ASMR`\nBot sẽ gọi AGY Agent + Google Veo 3 (Google Studio Pro) tạo video giải trí 9:16.'
+              : '🎥 Cách dùng: `/videoqc Tai nghe chống ồn giảm 50% cho dân văn phòng`\nBot sẽ gọi AGY Agent + Google Veo 3 (Google Studio Pro) tạo video quảng cáo 9:16.'
+          );
+          return true;
+        }
+        const wfId = isEnt ? 'wf_vid_02_google_veo_entertainment' : 'wf_vid_01_google_veo_ads';
+        const targetWf =
+          globalWorkflowStore.getWorkflow(wfId) ||
+          globalWorkflowStore.getWorkflows().find((w) => w.nodes.some((n) => n.type === 'vince.googleVeo'));
+        if (!targetWf) {
+          await reply('⚠️ Chưa tìm thấy workflow Google Veo 3.');
+          return true;
+        }
+        await reply(isEnt ? '🍿 Đang khởi chạy AGY Agent + Google Veo 3 (Video Giải Trí)...' : '🎥 Đang khởi chạy AGY Agent + Google Veo 3 (Video Quảng Cáo)...');
+        await runWorkflowAndReport(targetWf, {
+          instruction: arg,
+          text: arg,
+          chatId: String(payload.chatId || chatKey),
+        });
+        return true;
+      }
+
       if (cmd === 'task' || cmd === 'nhiemvu') {
         if (!arg) {
           await reply('⚠️ Vui lòng nhập nội dung nhiệm vụ. VD: /task Tải video TikTok từ Sheet lúc 20h mỗi ngày');
@@ -1014,9 +1066,22 @@ export class TelegramPollingManager {
           }
         }
 
+        const ytButtons =
+          platform === 'YouTube'
+            ? [
+                [
+                  { text: '✂️ Cắt ngắn 9:16 đăng TikTok Ads', callback_data: 'cb:yt_cut_video' },
+                  { text: '🎵 Tách âm thanh MP3', callback_data: 'cb:yt_extract_audio' },
+                ],
+              ]
+            : [];
+
         await reply(
-          `🎬 Đã nhận link **${platform}**:\n${videoUrl}\n\nChọn hành động nhanh:`,
+          `🎬 Đã nhận link **${platform}**:\n${videoUrl}` +
+            (platform === 'YouTube' ? '\n💡 Mẹo: Có thể gửi kèm khung giờ VD `0:15-0:45` để cắt đúng đoạn hay!' : '') +
+            `\n\nChọn hành động nhanh:`,
           [
+            ...ytButtons,
             [{ text: '🚀 Chạy Workflow Video ngay', callback_data: 'cb:run_video_link' }],
             [
               { text: '📋 Lưu thành Nhiệm vụ', callback_data: 'cb:save_task' },

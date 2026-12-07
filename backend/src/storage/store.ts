@@ -15,6 +15,11 @@ import {
   createShopeeMMOProject,
   createShopeeMMOWorkflows,
 } from './mmo-seed.js';
+import {
+  VIDEO_AI_PROJECT_ID,
+  createVideoAIStudioProject,
+  createVideoAIStudioWorkflows,
+} from './video-ai-seed.js';
 
 export class WorkflowStore {
   private dataDir: string;
@@ -183,6 +188,8 @@ export class WorkflowStore {
 
     // Auto-ensure Shopee Affiliate & Multi-Stream MMO project is available on frontend
     this.ensureShopeeMMOProject();
+    // Auto-ensure Video AI (Google Veo 3 Studio Pro) & YouTube-to-TikTok Ads project is available on frontend
+    this.ensureVideoAIStudioProject();
 
     // Auto-migrate ALL workflows from blocked Gemini API to AGY Agent (OrcaRouter Free)
     let migratedAny = false;
@@ -259,6 +266,34 @@ export class WorkflowStore {
     return {
       project,
       workflows: this.getWorkflowsByProject(SHOPEE_MMO_PROJECT_ID),
+    };
+  }
+
+  ensureVideoAIStudioProject(): { project: IProject; workflows: IWorkflow[] } {
+    let project = this.projects.get(VIDEO_AI_PROJECT_ID);
+    let dirtyProjects = false;
+    let dirtyWorkflows = false;
+
+    if (!project) {
+      project = createVideoAIStudioProject();
+      this.projects.set(project.id, project);
+      dirtyProjects = true;
+    }
+
+    const existing = this.getWorkflowsByProject(VIDEO_AI_PROJECT_ID);
+    if (existing.length === 0) {
+      for (const wf of createVideoAIStudioWorkflows()) {
+        this.workflows.set(wf.id, wf);
+      }
+      dirtyWorkflows = true;
+    }
+
+    if (dirtyProjects) this.saveProjects();
+    if (dirtyWorkflows) this.saveWorkflows();
+
+    return {
+      project,
+      workflows: this.getWorkflowsByProject(VIDEO_AI_PROJECT_ID),
     };
   }
 

@@ -797,6 +797,16 @@ export function createServer() {
     res.json({ success: true, vault: updated });
   });
 
+  // Serve locally cut YouTube clips / extracted MP3 audio
+  app.get('/api/media/:filename', (req, res) => {
+    const safeName = path.basename(req.params.filename);
+    const fullPath = path.join(globalWorkflowStore.getDataDir(), 'media', safeName);
+    if (!fs.existsSync(fullPath)) {
+      return res.status(404).json({ success: false, error: 'Media file not found' });
+    }
+    return res.sendFile(fullPath);
+  });
+
   app.post('/api/projects/seed-shopee-mmo', (req, res) => {
     const { spreadsheetId, botToken } = req.body || {};
     const result = globalWorkflowStore.ensureShopeeMMOProject(spreadsheetId, botToken);

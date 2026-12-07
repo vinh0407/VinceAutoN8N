@@ -93,6 +93,7 @@ export const N8nSidebar: React.FC<N8nSidebarProps> = ({
   const [showPlusMenu, setShowPlusMenu] = useState(false);
   const [expandedProjects, setExpandedProjects] = useState<Record<string, boolean>>({
     proj_shopee_mmo: true,
+    proj_video_ai_studio: true,
     proj_ai: true,
     proj_cskh: true,
     proj_ecommerce: true,
