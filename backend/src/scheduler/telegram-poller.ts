@@ -2,6 +2,7 @@ import axios from 'axios';
 import { v4 as uuidv4 } from 'uuid';
 import { globalWorkflowStore } from '../storage/store.js';
 import { globalCloudBackup } from '../storage/cloud-backup.js';
+import { globalMMOVault } from '../storage/mmo-vault.js';
 import { WorkflowRunner } from '../engine/runner.js';
 import { IWorkflow, INode } from '../engine/types.js';
 import { AIWorkflowBuilder } from '../ai/workflow-builder.js';
@@ -436,31 +437,48 @@ export class TelegramPollingManager {
     };
 
     const runCodeAssistant = async (codePrompt: string) => {
-      const apiKey = this.resolveGeminiApiKey();
-      await reply('💻 Đang viết code theo yêu cầu của bạn...');
+      await reply('💻 AGY Agent đang viết code theo yêu cầu của bạn...');
       try {
         const res = await globalAIRouter.routeAndExecute(
           [
             {
               role: 'system',
               content:
-                'Bạn là Senior Software Engineer hỗ trợ viết code trực tiếp qua Telegram. Hãy viết code sạch, ngắn gọn, chạy được ngay (JavaScript/TypeScript/Python/Google Apps Script/SQL) và giải thích ngắn gọn bằng tiếng Việt.',
+                'Bạn là AGY Agent — Senior Software Engineer hỗ trợ viết code trực tiếp qua Telegram. Hãy viết code sạch, ngắn gọn, chạy được ngay (JavaScript/TypeScript/Python/Google Apps Script/SQL) và giải thích ngắn gọn bằng tiếng Việt.',
             },
             { role: 'user', content: codePrompt },
           ],
           'auto',
-          'gemini',
-          {
-            model: 'gemini-3.1-flash-lite-preview',
-            baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
-            apiKey,
-            temperature: 0.2,
-          }
+          'agy',
+          { temperature: 0.2 }
         );
-        await reply(`💻 Kết quả Code (${res.model}):\n\n${res.text}`);
+        await reply(`💻 Kết quả Code từ AGY Agent (${res.model}):\n\n${res.text}`);
       } catch (err: any) {
-        await reply(`❌ Chưa thể gọi AI viết code: ${err.message}`);
+        await reply(`❌ Chưa thể gọi AGY Agent viết code: ${err.message}`);
       }
+    };
+
+    const formatRevenueReport = () => {
+      const s = globalMMOVault.getRevenueSummary();
+      const fmt = (n: number) => `${Math.round(n).toLocaleString('vi-VN')} đ`;
+      const sourceLines = Object.entries(s.bySource)
+        .sort((a, b) => b[1] - a[1])
+        .map(([k, v]) => `• ${k}: ${fmt(v)}`)
+        .join('\n');
+      const recentLines = s.recentRevenues
+        .map((r) => `• [${r.date}] +${fmt(r.amount)} (${r.source})${r.note ? ` — ${r.note}` : ''}`)
+        .join('\n');
+      return (
+        `💰 BÁO CÁO DOANH THU MMO (AGY Agent)\n` +
+        `━━━━━━━━━━━━━━━━━━━━\n` +
+        `📅 Hôm nay: ${fmt(s.totalToday)}\n` +
+        `🗓️ Tháng này: ${fmt(s.totalMonth)}\n` +
+        `🏆 Tổng tích lũy: ${fmt(s.totalAll)} (${s.orderCount} giao dịch)\n\n` +
+        `📊 Theo kênh kiếm tiền:\n${sourceLines || '• Chưa có giao dịch — ghi nhanh bằng: /ghidoanhthu 250000 | Shopee | Đơn tai nghe'}\n\n` +
+        `🔗 Kho Link đã lưu: ${s.totalLinks} link (Shopee: ${s.shopeeLinksCount} • Video: ${s.videoLinksCount})\n` +
+        `☁️ Đồng bộ Google Sheet (${s.ownerEmail}): ${s.hasSheetWebhook ? '🟢 Đã kết nối tự động' : '⚪ Chưa dán Web App URL'}\n` +
+        (recentLines ? `\n🕒 Giao dịch gần nhất:\n${recentLines}` : '')
+      );
     };
 
     // 1. Handle Inline Button Callbacks (cb:...)
@@ -490,6 +508,34 @@ export class TelegramPollingManager {
         this.pendingActions.set(chatKey, { type: 'code', expiresAt: Date.now() + 10 * 60 * 1000 });
         await answerCb('Nhập yêu cầu code');
         await reply('💻 Hãy gửi yêu cầu viết code của bạn (JS, Python, Apps Script, SQL...).');
+        return true;
+      }
+      if (action === 'show_revenue') {
+        await answerCb('Đang tải báo cáo doanh thu...');
+        await reply(formatRevenueReport(), [
+          [
+            { text: '📋 Xem Kho Link', callback_data: 'cb:show_vault' },
+            { text: '🔄 Làm mới', callback_data: 'cb:show_revenue' },
+          ],
+        ]);
+        return true;
+      }
+      if (action === 'show_vault') {
+        await answerCb('Đang mở kho link...');
+        const v = globalMMOVault.read();
+        const top = v.links.slice(0, 8);
+        const body =
+          top.length > 0
+            ? top
+                .map(
+                  (l, idx) =>
+                    `${idx + 1}. [${l.platform.toUpperCase()}] ${l.syncedToSheet ? '🟢 Sheet' : '💾 Kho'}\n${l.affiliateUrl || l.originalUrl}`
+                )
+                .join('\n\n')
+            : '📭 Kho link đang trống. Gửi bất kỳ link Shopee hoặc TikTok nào vào đây để tự lưu!';
+        await reply(`📦 KHO LƯU TRỮ LINK (${v.links.length} link):\n\n${body}`, [
+          [{ text: '💰 Xem /doanhthu', callback_data: 'cb:show_revenue' }],
+        ]);
         return true;
       }
       if (action === 'run' && wf) {
@@ -733,6 +779,56 @@ export class TelegramPollingManager {
         return true;
       }
 
+      if (cmd === 'doanhthu' || cmd === 'dt' || cmd === 'revenue' || cmd === 'thongke' || cmd === 'baocao') {
+        await reply(formatRevenueReport(), [
+          [
+            { text: '📋 Xem Kho Link', callback_data: 'cb:show_vault' },
+            { text: '🔄 Cập nhật', callback_data: 'cb:show_revenue' },
+          ],
+        ]);
+        return true;
+      }
+
+      if (cmd === 'ghidoanhthu' || cmd === 'addrev' || cmd === 'thu') {
+        if (!arg) {
+          await reply('💡 Cách ghi doanh thu:\n`/ghidoanhthu 350000 | Shopee Affiliate | Đơn tai nghe ANC`\nhoặc ngắn gọn: `/ghidoanhthu 200000`');
+          return true;
+        }
+        const parts = arg.split('|').map((p) => p.trim());
+        const numericAmount = Number(String(parts[0] || '').replace(/[^\d.-]/g, ''));
+        if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
+          await reply('⚠️ Số tiền không hợp lệ. VD: `/ghidoanhthu 250000 | Shopee Affiliate | Đơn hàng #1`');
+          return true;
+        }
+        const source = parts[1] || 'Shopee Affiliate';
+        const note = parts.slice(2).join(' | ') || 'Ghi nhận qua Telegram';
+        const saved = await globalMMOVault.addRevenue({ amount: numericAmount, source, note });
+        void globalCloudBackup.push();
+        await reply(
+          `✅ Đã ghi nhận doanh thu: +${saved.amount.toLocaleString('vi-VN')} đ\n• Kênh: ${saved.source}\n• Ghi chú: ${saved.note}\n• Google Sheet: ${saved.syncedToSheet ? '🟢 Đã đẩy lên 05_BaoCao_DoanhThu_MMO' : '💾 Đã lưu Kho nội bộ'}`,
+          [[{ text: '💰 Xem tổng /doanhthu', callback_data: 'cb:show_revenue' }]]
+        );
+        return true;
+      }
+
+      if (cmd === 'kholink' || cmd === 'kho' || cmd === 'vault') {
+        const v = globalMMOVault.read();
+        const top = v.links.slice(0, 8);
+        const body =
+          top.length > 0
+            ? top
+                .map(
+                  (l, idx) =>
+                    `${idx + 1}. [${l.platform.toUpperCase()}] ${l.syncedToSheet ? '🟢 Sheet' : '💾 Kho'}\n${l.affiliateUrl || l.originalUrl}`
+                )
+                .join('\n\n')
+            : '📭 Kho link đang trống. Gửi link Shopee hoặc TikTok vào đây để tự lưu vào Google Sheet!';
+        await reply(`📦 KHO LƯU TRỮ LINK (${v.links.length} link):\n\n${body}`, [
+          [{ text: '💰 Xem /doanhthu', callback_data: 'cb:show_revenue' }],
+        ]);
+        return true;
+      }
+
       if (cmd === 'task' || cmd === 'nhiemvu') {
         if (!arg) {
           await reply('⚠️ Vui lòng nhập nội dung nhiệm vụ. VD: /task Tải video TikTok từ Sheet lúc 20h mỗi ngày');
@@ -779,8 +875,7 @@ export class TelegramPollingManager {
           return true;
         }
         if (cmd === 'addcode') {
-          const apiKey = this.resolveGeminiApiKey();
-          await reply(`💻 Đang tạo Code Node cho "${target.name}"...`);
+          await reply(`💻 AGY Agent đang tạo Code Node cho "${target.name}"...`);
           let jsCode = `// ${instruction}\nreturn items.map(item => ({ json: { ...item.json, processedByCode: true } }));`;
           try {
             const codeRes = await globalAIRouter.routeAndExecute(
@@ -789,8 +884,8 @@ export class TelegramPollingManager {
                 { role: 'user', content: instruction },
               ],
               'auto',
-              'gemini',
-              { model: 'gemini-3.1-flash-lite-preview', baseUrl: 'https://generativelanguage.googleapis.com/v1beta', apiKey, temperature: 0.1 }
+              'agy',
+              { temperature: 0.1 }
             );
             jsCode = codeRes.text.replace(/^```[a-z]*\n?/i, '').replace(/```$/i, '').trim() || jsCode;
           } catch {
@@ -853,10 +948,35 @@ export class TelegramPollingManager {
       }
     }
 
-    // 4. Smart Natural-Language Link & Task Detection for Owner (Google Sheet / TikTok / Facebook / YouTube)
+    // 4. Smart Natural-Language Link & Task Detection for Owner (Shopee / Google Sheet / TikTok / Facebook / YouTube)
     if (isOwner && raw && !raw.startsWith('/')) {
+      const shopeeMatch = raw.match(/https?:\/\/(?:vn\.)?(?:shopee\.vn|shope\.ee|s\.shopee\.vn)\/[^\s]+/i);
       const sheetMatch = raw.match(/https?:\/\/docs\.google\.com\/spreadsheets\/d\/([a-zA-Z0-9-_]+)/i);
       const videoMatch = raw.match(/https?:\/\/(?:www\.|m\.|vm\.|vt\.)?(?:tiktok\.com|facebook\.com|fb\.watch|youtube\.com|youtu\.be|instagram\.com)\/[^\s]+/i);
+
+      if (shopeeMatch) {
+        const shopeeUrl = shopeeMatch[0];
+        const savedLink = await globalMMOVault.addLink({
+          platform: 'shopee',
+          originalUrl: shopeeUrl,
+          note: raw.replace(shopeeUrl, '').trim() || 'Link Shopee từ Telegram',
+          chatId: String(payload.chatId || chatKey),
+        });
+        void globalCloudBackup.push();
+        await reply(
+          `🛒 ĐÃ NHẬN LINK SHOPEE & TẠO LINK AFFILIATE!\n\n` +
+            `🔗 Link Affiliate kiếm hoa hồng:\n${savedLink.affiliateUrl}\n\n` +
+            `🏷️ Sub ID: ${savedLink.subId}\n` +
+            `📊 Google Sheet (01_Kho_Link_Shopee_Affiliate): ${savedLink.syncedToSheet ? '🟢 Đã tự động cập nhật!' : '💾 Đã lưu Kho nội bộ (dán Apps Script Web App URL trong mục Tài khoản để tự ghi Sheet)'}`,
+          [
+            [
+              { text: '💰 Xem /doanhthu', callback_data: 'cb:show_revenue' },
+              { text: '📦 Xem Kho Link', callback_data: 'cb:show_vault' },
+            ],
+          ]
+        );
+        return true;
+      }
 
       if (sheetMatch) {
         const sheetId = sheetMatch[1];

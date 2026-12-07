@@ -227,8 +227,8 @@ return {
           type: 'vince.modelRouter',
           position: [650, 220],
           parameters: {
-            provider: 'gemini',
-            model: 'gemini-3.1-flash-lite-preview',
+            provider: 'agy',
+            model: 'orcarouter/free',
             prompt:
               'Bạn là trợ lý săn deal Shopee Affiliate. Hãy viết 1 bài giới thiệu cực ngắn gọn (3-5 dòng), hấp dẫn, có emoji, nhấn mạnh lợi ích + kêu gọi bấm link mua ngay để nhận voucher. Thông tin: {{ $json.userPrompt }}. Link Affiliate: {{ $json.affiliateUrl }}',
           },
@@ -313,8 +313,8 @@ return { ...deals[0], slot: new Date().getHours() + ':00' };`,
           type: 'vince.modelRouter',
           position: [650, 220],
           parameters: {
-            provider: 'gemini',
-            model: 'gemini-3.1-flash-lite-preview',
+            provider: 'agy',
+            model: 'orcarouter/free',
             prompt:
               'Viết bài đăng Facebook/Telegram săn Flash Sale Shopee cực gấp (tạo cảm giác FOMO, rõ giá gốc {{ $json.originalPrice }}đ -> chỉ còn {{ $json.salePrice }}đ, giảm {{ $json.discount }}): {{ $json.name }}. Link mua: {{ $json.affiliateUrl }}',
           },
@@ -390,8 +390,8 @@ return { ...deals[0], slot: new Date().getHours() + ':00' };`,
           type: 'vince.modelRouter',
           position: [380, 220],
           parameters: {
-            provider: 'gemini',
-            model: 'gemini-3.1-flash-lite-preview',
+            provider: 'agy',
+            model: 'orcarouter/free',
             prompt:
               'Tạo 1 Hook 3 giây đầu gây tò mò + Caption ngắn cho TikTok/Reels + 1 câu bình luận ghim khéo léo dẫn khách bấm Link Shopee Affiliate: {{ $json.affiliateUrl || $json.text }}',
           },
@@ -523,8 +523,8 @@ return { ...deals[0], slot: new Date().getHours() + ':00' };`,
           type: 'vince.modelRouter',
           position: [380, 220],
           parameters: {
-            provider: 'gemini',
-            model: 'gemini-3.1-flash-lite-preview',
+            provider: 'agy',
+            model: 'orcarouter/free',
             prompt:
               'Đề xuất 3 sản phẩm ngách gia dụng/công nghệ đang trend có hoa hồng Affiliate 15-30% trên TikTok Shop & Shopee. Với mỗi sản phẩm, viết kịch bản video 30 giây gồm: [Hook 3s], [Nội dung chính], [CTA bấm giỏ hàng vàng].',
           },
@@ -587,8 +587,8 @@ return { ...deals[0], slot: new Date().getHours() + ':00' };`,
           type: 'vince.modelRouter',
           position: [380, 220],
           parameters: {
-            provider: 'gemini',
-            model: 'gemini-3.1-flash-lite-preview',
+            provider: 'agy',
+            model: 'orcarouter/free',
             prompt:
               'Viết bài blog chuẩn SEO (HTML/Markdown) tiêu đề "Top 5 sản phẩm công nghệ/gia dụng đáng mua dưới 500K", gồm bảng so sánh thông số, ưu nhược điểm, FAQ và chèn nút CTA [Xem Giá Ưu Đãi Trên Shopee].',
           },
@@ -740,8 +740,8 @@ return {
           type: 'vince.modelRouter',
           position: [1180, 220],
           parameters: {
-            provider: 'gemini',
-            model: 'gemini-3.1-flash-lite-preview',
+            provider: 'agy',
+            model: 'orcarouter/free',
             prompt:
               'Viết 1 email ngắn chân thành giới thiệu Gói Template Tự Động Hóa Pro (499K, ưu đãi giảm 40% trong 24h) cho khách hàng {{ $json.name || "bạn" }} đã nhận quà miễn phí hôm qua.',
           },
@@ -792,8 +792,8 @@ return {
           type: 'vince.modelRouter',
           position: [650, 220],
           parameters: {
-            provider: 'gemini',
-            model: 'gemini-3.1-flash-lite-preview',
+            provider: 'agy',
+            model: 'orcarouter/free',
             prompt:
               'Từ danh sách job mới, hãy lọc ra 3 job phù hợp nhất với dịch vụ Automation / Chatbot / Web / AI, chấm điểm 1-10 và viết sẵn 1 đoạn chào giá ngắn gọn, thuyết phục bằng tiếng Việt/Anh.',
           },
@@ -868,8 +868,8 @@ return {
           type: 'vince.modelRouter',
           position: [690, 220],
           parameters: {
-            provider: 'gemini',
-            model: 'gemini-3.1-flash-lite-preview',
+            provider: 'agy',
+            model: 'orcarouter/free',
             prompt:
               'Đóng vai Giám đốc Tăng trưởng MMO. Dựa trên dữ liệu hoạt động hôm nay ({{ JSON.stringify($json) }}), hãy tóm tắt báo cáo doanh thu/số link đã chạy và đề xuất 3 hành động cụ thể cho ngày mai để tăng đơn Shopee Affiliate & bán sản phẩm số.',
           },

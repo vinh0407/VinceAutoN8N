@@ -204,16 +204,40 @@ export const AccountsHubModal: React.FC<AccountsHubModalProps> = ({ onClose }) =
     await loadAccounts();
   };
 
-  // Shopee MMO 1-Click Auto-Create Google Sheet (7 Tabs) & Telegram Bot Binder
+  // Shopee MMO 1-Click Auto-Create Google Sheet (5 Separate Sheets via Apps Script for thu.dvc75@gmail.com) & Telegram Bot Binder
   const [mmoSheetInput, setMmoSheetInput] = useState('');
   const [mmoBotToken, setMmoBotToken] = useState('');
+  const [appsScriptUrl, setAppsScriptUrl] = useState('');
   const [mmoSettingUp, setMmoSettingUp] = useState(false);
+  const [copiedScript, setCopiedScript] = useState(false);
   const [mmoResult, setMmoResult] = useState<{ text: string; url?: string } | null>(null);
+
+  const handleCopyAppsScript = async () => {
+    try {
+      const res = await axios.get('/api/google-sheets/apps-script');
+      if (res.data?.script) {
+        await navigator.clipboard.writeText(res.data.script);
+        setCopiedScript(true);
+        setMmoResult({
+          text: '✅ Đã copy Apps Script! Mở script.new (mail thu.dvc75@gmail.com) -> Dán -> Chạy setupVinceAutoKhoMMO -> Deploy Web App!',
+        });
+        setTimeout(() => setCopiedScript(false), 3000);
+      }
+    } catch {
+      setMmoResult({ text: 'Không thể tải Apps Script từ server.' });
+    }
+  };
 
   const handleAutoSetupShopeeMMO = async () => {
     setMmoSettingUp(true);
     setMmoResult(null);
     try {
+      if (appsScriptUrl.trim()) {
+        await axios.post('/api/mmo-vault/config', {
+          ownerEmail: 'thu.dvc75@gmail.com',
+          appsScriptWebhookUrl: appsScriptUrl.trim(),
+        });
+      }
       const res = await axios.post('/api/google-sheets/auto-setup', {
         accessToken: activePlatform === 'google' && token.trim().startsWith('ya29.') ? token.trim() : undefined,
         spreadsheetUrlOrId: mmoSheetInput.trim() || undefined,
@@ -221,7 +245,9 @@ export const AccountsHubModal: React.FC<AccountsHubModalProps> = ({ onClose }) =
       });
       if (res.data?.success) {
         setMmoResult({
-          text: res.data.message || 'Đã thiết lập xong Google Sheet & Bot Shopee MMO!',
+          text: appsScriptUrl.trim()
+            ? '✅ Đã kết nối Kho 5 Google Sheets (thu.dvc75@gmail.com)! Gửi link Shopee hoặc /doanhthu trên Telegram sẽ tự đồng bộ.'
+            : res.data.message || 'Đã thiết lập xong Google Sheet & Bot Shopee MMO!',
           url: res.data.spreadsheetUrl || undefined,
         });
         await loadAccounts();
@@ -297,31 +323,46 @@ export const AccountsHubModal: React.FC<AccountsHubModalProps> = ({ onClose }) =
           <div className="flex-1 overflow-y-auto p-5 space-y-5">
             {(activePlatform === 'google' || activePlatform === 'telegram') && (
               <div className="p-4 rounded-xl bg-gradient-to-br from-orange-500/10 via-[#1b1b21] to-emerald-500/10 border border-orange-500/30 space-y-3">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
                   <div className="flex items-center space-x-2 text-xs font-bold text-orange-300">
                     <Sparkles className="w-4 h-4 text-orange-400" />
-                    <span>⚡ Tự Tạo Google Sheet Shopee MMO (7 Tab) & Gắn Bot Telegram Mới</span>
+                    <span>⚡ Kho 5 Google Sheets Tách Biệt (thu.dvc75@gmail.com) & Bot Telegram + AGY Agent</span>
                   </div>
-                  <a
-                    href="https://sheets.new"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="text-[11px] px-2 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30 transition"
-                  >
-                    + Mở sheets.new
-                  </a>
+                  <div className="flex items-center space-x-1.5">
+                    <button
+                      type="button"
+                      onClick={handleCopyAppsScript}
+                      className="text-[11px] px-2.5 py-0.5 rounded-md bg-sky-500/20 text-sky-300 hover:bg-sky-500/30 transition cursor-pointer"
+                    >
+                      {copiedScript ? '✓ Đã Copy Script' : '📋 Copy Apps Script (5 Sheets)'}
+                    </button>
+                    <a
+                      href="https://script.new"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-[11px] px-2 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30 transition"
+                    >
+                      + Mở script.new
+                    </a>
+                  </div>
                 </div>
                 <p className="text-[11px] text-zinc-300 leading-relaxed">
-                  Nếu đã nhập <b>Google OAuth Token (ya29...)</b>, bấm nút bên dưới để tự động tạo file Google Sheet 7 tab
-                  (<i>ShopeeAffiliateHub, FlashSaleDeals, VideoAffiliateQueue, TikTokKOCScripts, SEOReviewKeywords, DigitalLeads, FreelanceLeads</i>)
-                  và gắn vào toàn bộ 10 workflow. Hoặc dán trực tiếp link Google Sheet & Token Bot Telegram Shopee mới:
+                  Bấm <b>Copy Apps Script</b> → mở <b>script.new</b> bằng mail <b>thu.dvc75@gmail.com</b> → chạy hàm{' '}
+                  <code>setupVinceAutoKhoMMO</code> để tự tạo thư mục riêng &amp; 5 Google Sheets tách biệt → Deploy Web App rồi dán URL vào ô bên dưới (vĩnh viễn không hết hạn):
                 </p>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+                  <input
+                    type="text"
+                    value={appsScriptUrl}
+                    onChange={(e) => setAppsScriptUrl(e.target.value)}
+                    placeholder="Dán Apps Script Web App URL (https://script.google.com/macros/s/...)"
+                    className="w-full bg-[#121216] border border-[#2d2d37] rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-sky-400"
+                  />
                   <input
                     type="text"
                     value={mmoSheetInput}
                     onChange={(e) => setMmoSheetInput(e.target.value)}
-                    placeholder="Dán Link Google Sheet (để trống nếu muốn API tự tạo)"
+                    placeholder="Hoặc dán Link Google Sheet có sẵn"
                     className="w-full bg-[#121216] border border-[#2d2d37] rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-orange-400"
                   />
                   <input

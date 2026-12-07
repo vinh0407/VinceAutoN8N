@@ -3,14 +3,95 @@ import { GeminiProvider } from './providers/gemini.js';
 import { OpenAIProvider, DEFAULT_OPENCODE2_PROVIDER } from './providers/openai.js';
 import { ClaudeProvider } from './providers/claude.js';
 import { OllamaProvider } from './providers/ollama.js';
+import { globalWorkflowStore } from '../storage/store.js';
 
 export type RouteStrategy = 'auto' | 'best_cost' | 'fastest' | 'highest_reasoning' | 'local_only';
+
+/**
+ * AGY Agent Provider — Runs directly via AGY / OrcaRouter Free / OpenCode2 Free
+ * WITHOUT requiring any Google Gemini API key.
+ */
+class AgyAgentProvider implements IAIProvider {
+  name: 'agy' = 'agy';
+  private openAi: OpenAIProvider;
+
+  constructor(openAi: OpenAIProvider) {
+    this.openAi = openAi;
+  }
+
+  async generate(prompt: string, options?: ILLMOptions): Promise<ILLMResponse> {
+    return this.chat([{ role: 'user', content: prompt }], options);
+  }
+
+  async chat(messages: ILLMMessage[], options?: ILLMOptions): Promise<ILLMResponse> {
+    const creds = globalWorkflowStore.getCredentials() || {};
+    const agyUrl = String(options?.baseUrl || creds.AGY_BASE_URL || process.env.AGY_BASE_URL || '').trim();
+    const agyKey = String(options?.apiKey || creds.AGY_API_KEY || process.env.AGY_API_KEY || '').trim();
+    const orcaKey = String(creds.ORCAROUTER_API_KEY || process.env.ORCAROUTER_API_KEY || '').trim();
+    const orcaUrl = String(creds.ORCAROUTER_BASE_URL || process.env.ORCAROUTER_BASE_URL || 'https://api.orcarouter.ai/v1').trim();
+
+    const candidates: Array<{ baseUrl: string; apiKey: string; model: string }> = [];
+    if (agyUrl) {
+      candidates.push({
+        baseUrl: agyUrl,
+        apiKey: agyKey || 'agy-local',
+        model: options?.model && !options.model.includes('gemini') ? options.model : 'agy-agent',
+      });
+    }
+    if (orcaKey) {
+      const requestedModel = options?.model && !options.model.includes('gemini') && options.model !== 'agy-agent'
+        ? options.model
+        : 'orcarouter/free';
+      candidates.push({ baseUrl: orcaUrl, apiKey: orcaKey, model: requestedModel });
+      if (requestedModel !== 'z-ai/glm-5.3-flash-free') {
+        candidates.push({ baseUrl: orcaUrl, apiKey: orcaKey, model: 'z-ai/glm-5.3-flash-free' });
+      }
+      if (requestedModel !== 'deepseek/deepseek-v4.1-flash-free') {
+        candidates.push({ baseUrl: orcaUrl, apiKey: orcaKey, model: 'deepseek/deepseek-v4.1-flash-free' });
+      }
+    }
+    const opencodeKey = String(creds.OPENCODE2_API_KEY || process.env.OPENCODE2_API_KEY || '').trim();
+    if (opencodeKey) {
+      candidates.push({
+        baseUrl: String(creds.OPENCODE2_BASE_URL || 'https://opencode.ai/zen/v1'),
+        apiKey: opencodeKey,
+        model: 'crouton-alpha-free',
+      });
+    }
+
+    let lastErr: any = null;
+    for (const c of candidates) {
+      try {
+        const res = await this.openAi.chat(messages, {
+          ...options,
+          baseUrl: c.baseUrl,
+          apiKey: c.apiKey,
+          model: c.model,
+        });
+        if (res?.text && !res.text.includes('chưa được cung cấp')) {
+          return { ...res, provider: 'agy' };
+        }
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+
+    throw new Error(
+      lastErr?.message ||
+        'AGY Agent chưa tìm thấy ORCAROUTER_API_KEY hoặc AGY_BASE_URL. Hãy kiểm tra biến môi trường ORCAROUTER_API_KEY.'
+    );
+  }
+}
 
 export class AIModelRouter {
   private providers: Map<string, IAIProvider> = new Map();
 
   constructor() {
     const openAiProvider = new OpenAIProvider();
+    const agyProvider = new AgyAgentProvider(openAiProvider);
+    this.providers.set('agy', agyProvider);
+    this.providers.set('antigravity', agyProvider);
+    this.providers.set('orcarouter', agyProvider);
     this.providers.set('openai', openAiProvider);
     this.providers.set('opencode2', openAiProvider);
     this.providers.set('deepseek', openAiProvider);
@@ -55,18 +136,18 @@ export class AIModelRouter {
         providerOrder = ['ollama'];
         break;
       case 'best_cost':
-        providerOrder = ['openai', 'ollama', 'gemini', 'claude'];
+        providerOrder = ['agy', 'openai', 'ollama', 'claude'];
         break;
       case 'fastest':
-        providerOrder = ['openai', 'gemini', 'claude', 'ollama'];
+        providerOrder = ['agy', 'openai', 'claude', 'ollama'];
         break;
       case 'highest_reasoning':
-        providerOrder = ['openai', 'claude', 'gemini', 'ollama'];
+        providerOrder = ['agy', 'openai', 'claude', 'ollama'];
         break;
       case 'auto':
       default:
-        // Primary: Opencode2 (openai-compatible crouton-alpha-free) -> Gemini -> Claude -> Ollama
-        providerOrder = ['openai', 'gemini', 'claude', 'ollama'];
+        // Primary: AGY Agent (OrcaRouter Free / AGY Bridge — ZERO Gemini API needed) -> OpenAI -> Claude -> Ollama
+        providerOrder = ['agy', 'openai', 'claude', 'ollama'];
         break;
     }
 

@@ -9,6 +9,7 @@ import { globalNodeRegistry } from '../nodes/registry.js';
 import { globalWorkflowStore } from '../storage/store.js';
 import { globalAccountsStore } from '../storage/accounts-store.js';
 import { SHOPEE_MMO_SHEET_SCHEMA } from '../storage/mmo-seed.js';
+import { globalMMOVault, GOOGLE_APPS_SCRIPT_CODE } from '../storage/mmo-vault.js';
 import { WorkflowRunner } from '../engine/runner.js';
 import { AIWorkflowBuilder } from '../ai/workflow-builder.js';
 import { SelfHealingEngine } from '../ai/self-healing.js';
@@ -762,9 +763,38 @@ export function createServer() {
     res.json({ success: ok });
   });
 
-  // 6c. Shopee Affiliate & Multi-Stream MMO Project Seed + Google Sheets Auto-Create (API v4)
+  // 6c. Shopee Affiliate & Multi-Stream MMO Project Seed + Google Sheets Auto-Create (API v4 + Apps Script)
   app.get('/api/google-sheets/mmo-schema', (_req, res) => {
     res.json({ success: true, schema: SHOPEE_MMO_SHEET_SCHEMA });
+  });
+
+  app.get('/api/google-sheets/apps-script', (_req, res) => {
+    res.json({
+      success: true,
+      ownerEmail: globalMMOVault.read().ownerEmail,
+      script: GOOGLE_APPS_SCRIPT_CODE,
+    });
+  });
+
+  app.get('/api/mmo-vault', (_req, res) => {
+    res.json({
+      success: true,
+      vault: globalMMOVault.read(),
+      summary: globalMMOVault.getRevenueSummary(),
+    });
+  });
+
+  app.post('/api/mmo-vault/config', (req, res) => {
+    const { ownerEmail, folderUrl, appsScriptWebhookUrl, affiliateId, sheets } = req.body || {};
+    const updated = globalMMOVault.updateConfig({
+      ownerEmail,
+      folderUrl,
+      appsScriptWebhookUrl,
+      affiliateId,
+      sheets,
+    });
+    void globalCloudBackup.push();
+    res.json({ success: true, vault: updated });
   });
 
   app.post('/api/projects/seed-shopee-mmo', (req, res) => {

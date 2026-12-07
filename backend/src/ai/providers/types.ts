@@ -15,7 +15,7 @@ export interface ILLMOptions {
 export interface ILLMResponse {
   text: string;
   model: string;
-  provider: 'gemini' | 'openai' | 'claude' | 'ollama';
+  provider: 'agy' | 'gemini' | 'openai' | 'claude' | 'ollama';
   usage?: {
     promptTokens: number;
     completionTokens: number;
@@ -25,7 +25,7 @@ export interface ILLMResponse {
 }
 
 export interface IAIProvider {
-  name: 'gemini' | 'openai' | 'claude' | 'ollama';
+  name: 'agy' | 'gemini' | 'openai' | 'claude' | 'ollama';
   chat(messages: ILLMMessage[], options?: ILLMOptions): Promise<ILLMResponse>;
   generate(prompt: string, options?: ILLMOptions): Promise<ILLMResponse>;
 }
