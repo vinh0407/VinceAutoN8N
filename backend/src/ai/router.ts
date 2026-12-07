@@ -27,6 +27,9 @@ class AgyAgentProvider implements IAIProvider {
     const creds = globalWorkflowStore.getCredentials() || {};
     const agyUrl = String(options?.baseUrl || creds.AGY_BASE_URL || process.env.AGY_BASE_URL || '').trim();
     const agyKey = String(options?.apiKey || creds.AGY_API_KEY || process.env.AGY_API_KEY || '').trim();
+    // Auto-detect local AGY Gemini Pro Personal Bridge (http://127.0.0.1:8787/v1) when running locally
+    const isLocalHost = !process.env.RENDER && !process.env.VERCEL;
+    const effectiveAgyUrl = agyUrl || (isLocalHost ? 'http://127.0.0.1:8787/v1' : '');
     let orcaKey = String(creds.ORCAROUTER_API_KEY || process.env.ORCAROUTER_API_KEY || '').trim();
     if (!orcaKey) {
       for (const wf of globalWorkflowStore.getWorkflows()) {
@@ -49,11 +52,11 @@ class AgyAgentProvider implements IAIProvider {
     const orcaUrl = String(creds.ORCAROUTER_BASE_URL || process.env.ORCAROUTER_BASE_URL || 'https://api.orcarouter.ai/v1').trim();
 
     const candidates: Array<{ baseUrl: string; apiKey: string; model: string }> = [];
-    if (agyUrl) {
+    if (effectiveAgyUrl) {
       candidates.push({
-        baseUrl: agyUrl,
+        baseUrl: effectiveAgyUrl,
         apiKey: agyKey || 'agy-local',
-        model: options?.model && !options.model.includes('gemini') ? options.model : 'agy-agent',
+        model: options?.model && !options.model.includes('gemini') ? options.model : 'agy-gemini-pro-personal',
       });
     }
     if (orcaKey) {
