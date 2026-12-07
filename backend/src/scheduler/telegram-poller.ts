@@ -76,6 +76,7 @@ function resolveBotToken(wf: IWorkflow, trigger: INode): string {
 
 export class TelegramPollingManager {
   private pollers: Map<string, PollerState> = new Map();
+  private webhookTokens: Map<string, { token: string; workflowIds: string[] }> = new Map();
   private recentEvents: string[] = [];
   private processedUpdates: Set<number> = new Set();
   private pendingActions = new Map<string, { type: 'edit' | 'replace' | 'create' | 'code'; workflowId?: string; expiresAt: number }>();
@@ -140,15 +141,17 @@ export class TelegramPollingManager {
     const useWebhook = publicHttpsUrl.startsWith('https://');
 
     for (const [token, workflowIds] of wanted) {
+      const botId = token.split(':')[0];
+      this.webhookTokens.set(botId, { token, workflowIds });
       if (useWebhook) {
-        // Register Telegram webhook so Telegram itself wakes Render up 24/7
-        const webhookUrl = `${publicHttpsUrl}/webhook/telegram`;
+        // Register per-bot Telegram webhook so Telegram wakes Render 24/7 even when laptop is OFF!
+        const webhookUrl = `${publicHttpsUrl}/webhook/telegram/${botId}`;
         axios
           .post(`https://api.telegram.org/bot${token}/setWebhook`, {
             url: webhookUrl,
             allowed_updates: ['message', 'edited_message', 'channel_post', 'callback_query'],
           })
-          .then(() => this.record(`[TelegramWebhook] Registered ${webhookUrl} for bot ${token.split(':')[0]} (${workflowIds.length} workflow)`))
+          .then(() => this.record(`[TelegramWebhook] Registered ${webhookUrl} for bot ${botId} (${workflowIds.length} workflow)`))
           .catch((err) => this.record(`[TelegramWebhook] setWebhook error: ${err.response?.data?.description || err.message}`));
         continue;
       }
@@ -164,14 +167,32 @@ export class TelegramPollingManager {
     }
   }
 
-  /** Handle an incoming Telegram Webhook update (used on Render HTTPS when browser is closed). */
-  async handleWebhookUpdate(update: any) {
-    const activeTelegramWfs = globalWorkflowStore
-      .getWorkflows()
-      .filter((wf) => wf.active && wf.nodes.some((n) => isTelegramTrigger(n, wf)));
-    if (activeTelegramWfs.length === 0) return;
+  /** Handle an incoming Telegram Webhook update (used on Render HTTPS 24/7 when laptop is OFF). */
+  async handleWebhookUpdate(update: any, botId?: string) {
+    let entry = botId ? this.webhookTokens.get(botId) : undefined;
+    if (!entry) {
+      // Fallback: match first registered webhook token or resolve from active workflows
+      entry = Array.from(this.webhookTokens.values())[0];
+    }
+    if (!entry) {
+      const activeTelegramWfs = globalWorkflowStore
+        .getWorkflows()
+        .filter((wf) => wf.active && wf.nodes.some((n) => isTelegramTrigger(n, wf)));
+      for (const wf of activeTelegramWfs) {
+        const trigger = wf.nodes.find((n) => isTelegramTrigger(n, wf));
+        const tok = trigger ? resolveBotToken(wf, trigger) : '';
+        if (tok && (!botId || tok.startsWith(`${botId}:`))) {
+          entry = { token: tok, workflowIds: activeTelegramWfs.map((w) => w.id) };
+          break;
+        }
+      }
+    }
+    if (!entry?.token) {
+      console.warn(`[TelegramWebhook] No matching bot token found for botId=${botId || 'default'}`);
+      return;
+    }
     await this.dispatch(
-      { token: 'webhook', workflowIds: activeTelegramWfs.map((w) => w.id), offset: 0, running: true },
+      { token: entry.token, workflowIds: entry.workflowIds, offset: 0, running: true },
       update
     );
   }

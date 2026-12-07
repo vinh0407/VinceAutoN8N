@@ -213,7 +213,16 @@ export function createServer() {
     });
   });
 
-  // Dedicated Telegram Webhook receiver (wakes Render Free even when browser is closed!)
+  // Dedicated Telegram Webhook receiver (wakes Render Free 24/7 even when laptop is OFF!)
+  app.post('/webhook/telegram/:botId', async (req, res) => {
+    res.status(200).json({ ok: true });
+    if (req.body && typeof req.body === 'object') {
+      globalTelegramPoller.handleWebhookUpdate(req.body, req.params.botId).catch((err) => {
+        console.error('[TelegramWebhook] dispatch error:', err.message);
+      });
+    }
+  });
+
   app.post('/webhook/telegram', async (req, res) => {
     res.status(200).json({ ok: true });
     if (req.body && typeof req.body === 'object') {
