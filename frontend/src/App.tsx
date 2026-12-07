@@ -32,6 +32,7 @@ import { AIWorkflowAssistant } from './components/ai-builder/AIWorkflowAssistant
 import { ExecutionMonitor } from './components/monitor/ExecutionMonitor';
 import { CredentialsModal } from './components/credentials/CredentialsModal';
 import { AccountsHubModal } from './components/credentials/AccountsHubModal';
+import { MMOVaultModal } from './components/vault/MMOVaultModal';
 import { ExecutionsListModal } from './components/executions/ExecutionsListModal';
 import { ProjectTemplatesModal } from './components/templates/ProjectTemplatesModal';
 import { TasksManagerModal } from './components/tasks/TasksManagerModal';
@@ -80,6 +81,7 @@ export function App() {
   >('root');
   const [pendingSourceNodeId, setPendingSourceNodeId] = useState<string | null>(null);
   const [showAIAssistant, setShowAIAssistant] = useState(false);
+  const [showVaultModal, setShowVaultModal] = useState(false);
   const [chatHistory, setChatHistory] = useState<IAIChatHistoryItem[]>(() => {
     try {
       const saved = localStorage.getItem('vinceauto:chatHistory');
@@ -1056,6 +1058,7 @@ export function App() {
           onOpenVersions={() => setShowVersionsModal(true)}
           onOpenTables={() => setShowTablesModal(true)}
           onOpenAccounts={() => setShowAccountsHub(true)}
+          onOpenVault={() => setShowVaultModal(true)}
           isRunning={isRunning}
         />
 
@@ -1075,6 +1078,7 @@ export function App() {
             onNodeClick={(_, node) => setSelectedNodeId(node.id)}
             onNodeDoubleClick={(_, node) => setActiveNdvNodeId(node.id)}
             fitView
+            fitViewOptions={{ padding: 0.28 }}
             className="bg-[#121212]"
           >
             {/* Subtle Dotted Background (Screenshot 3) */}
@@ -1322,6 +1326,11 @@ export function App() {
               isOpen={showTablesModal}
               onClose={() => setShowTablesModal(false)}
             />
+          )}
+
+          {/* MMO Revenue & Affiliate Link Vault Modal */}
+          {showVaultModal && (
+            <MMOVaultModal onClose={() => setShowVaultModal(false)} />
           )}
         </div>
 

@@ -797,6 +797,48 @@ export function createServer() {
     res.json({ success: true, vault: updated });
   });
 
+  app.post('/api/mmo-vault/revenue', async (req, res) => {
+    const { amount, source, note, date } = req.body || {};
+    const num = Number(amount);
+    if (!Number.isFinite(num) || num <= 0) {
+      return res.status(400).json({ success: false, error: 'Số tiền không hợp lệ.' });
+    }
+    const item = await globalMMOVault.addRevenue({
+      amount: num,
+      source: String(source || 'Shopee Affiliate'),
+      note: String(note || ''),
+      date: date ? String(date) : undefined,
+    });
+    void globalCloudBackup.push();
+    res.json({ success: true, item, summary: globalMMOVault.getRevenueSummary() });
+  });
+
+  app.post('/api/mmo-vault/link', async (req, res) => {
+    const { url, note } = req.body || {};
+    const cleanUrl = String(url || '').trim();
+    if (!cleanUrl.startsWith('http')) {
+      return res.status(400).json({ success: false, error: 'URL không hợp lệ.' });
+    }
+    const lower = cleanUrl.toLowerCase();
+    const platform =
+      lower.includes('shopee.vn') || lower.includes('shope.ee')
+        ? 'shopee'
+        : lower.includes('tiktok.com')
+          ? 'tiktok'
+          : lower.includes('youtube.com') || lower.includes('youtu.be')
+            ? 'youtube'
+            : lower.includes('facebook.com') || lower.includes('fb.watch')
+              ? 'facebook'
+              : lower.includes('instagram.com')
+                ? 'instagram'
+                : lower.includes('docs.google.com/spreadsheets')
+                  ? 'sheet'
+                  : 'other';
+    const item = await globalMMOVault.addLink({ platform, originalUrl: cleanUrl, note: String(note || '') });
+    void globalCloudBackup.push();
+    res.json({ success: true, item, summary: globalMMOVault.getRevenueSummary() });
+  });
+
   // Serve locally cut YouTube clips / extracted MP3 audio
   app.get('/api/media/:filename', (req, res) => {
     const safeName = path.basename(req.params.filename);

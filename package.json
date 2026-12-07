@@ -10,7 +10,8 @@
     "start": "node backend/dist/index.js",
     "dev:backend": "pnpm --filter vinceauto-backend dev",
     "dev:frontend": "pnpm --filter vinceauto-frontend dev",
-    "bridge:gemini-pro": "node scripts/agy-gemini-pro-bridge.mjs"
+    "bridge:gemini-pro": "node scripts/agy-gemini-pro-bridge.mjs",
+    "qa:e2e": "node scripts/qa-e2e-audit.mjs"
   },
   "devDependencies": {
     "concurrently": "^9.1.2"
