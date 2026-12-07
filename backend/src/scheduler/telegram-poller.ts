@@ -42,19 +42,34 @@ function isTelegramTrigger(node: INode, wf: IWorkflow): boolean {
   return TRIGGER_TYPES.has(node.type) && node.type !== 'trigger.webhook' && hasTelegramAction;
 }
 
+function resolveEnvTokenExpression(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (!trimmed.includes('{{')) return trimmed;
+  const creds = globalWorkflowStore.getCredentials() || {};
+  const matches = trimmed.matchAll(/\$env\.([A-Z0-9_]+)/g);
+  for (const m of matches) {
+    const key = m[1];
+    const val = String(creds[key] || process.env[key] || '').trim();
+    if (val) return val;
+  }
+  return '';
+}
+
 function resolveBotToken(wf: IWorkflow, trigger: INode): string {
-  const fromTrigger = trigger.parameters?.botToken;
-  if (fromTrigger && typeof fromTrigger === 'string' && !fromTrigger.includes('{{')) return fromTrigger.trim();
-  const tgNode = wf.nodes.find(
-    (n) =>
-      (n.type?.toLowerCase().includes('telegram') ||
-        n.name?.toLowerCase().includes('telegram') ||
-        String(n.parameters?.app || '').toLowerCase().includes('telegram')) &&
-      typeof n.parameters?.botToken === 'string' &&
-      n.parameters.botToken.trim() &&
-      !n.parameters.botToken.includes('{{')
-  );
-  if (tgNode) return String(tgNode.parameters.botToken).trim();
+  const fromTrigger = resolveEnvTokenExpression(trigger.parameters?.botToken);
+  if (fromTrigger) return fromTrigger;
+  for (const n of wf.nodes) {
+    if (
+      n.type?.toLowerCase().includes('telegram') ||
+      n.name?.toLowerCase().includes('telegram') ||
+      String(n.parameters?.app || '').toLowerCase().includes('telegram')
+    ) {
+      const candidate = resolveEnvTokenExpression(n.parameters?.botToken);
+      if (candidate) return candidate;
+    }
+  }
   const creds = globalWorkflowStore.getCredentials() || {};
   return String(creds.TELEGRAM_BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN || '').trim();
 }
@@ -93,6 +108,21 @@ export class TelegramPollingManager {
       const list = wanted.get(token) || [];
       list.push(wf.id);
       wanted.set(token, list);
+    }
+
+    // Also auto-listen on all configured dedicated MMO & Video AI bots (4-bot architecture)
+    const creds = globalWorkflowStore.getCredentials() || {};
+    const dedicatedEnvKeys = [
+      'SHOPEE_TELEGRAM_BOT_TOKEN',
+      'FLASH_SALE_TELEGRAM_BOT_TOKEN',
+      'VIDEO_AI_TELEGRAM_BOT_TOKEN',
+      'MMO_ADMIN_TELEGRAM_BOT_TOKEN',
+    ];
+    for (const envKey of dedicatedEnvKeys) {
+      const tok = String(creds[envKey] || process.env[envKey] || '').trim();
+      if (tok && tok.includes(':') && !wanted.has(tok)) {
+        wanted.set(tok, []);
+      }
     }
 
     // Stop pollers no longer needed

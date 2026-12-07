@@ -181,7 +181,7 @@ export function createShopeeMMOWorkflows(spreadsheetId = '{{ $env.SHOPEE_SHEET_I
       description:
         'Bot Telegram riêng cho dự án Shopee MMO: Khách/Chủ gửi link Shopee -> Tự đổi sang Link Affiliate gắn Sub ID -> AI viết review + gợi ý mã giảm giá -> Lưu Google Sheet -> Trả link kiếm hoa hồng ngay.',
       projectId: SHOPEE_MMO_PROJECT_ID,
-      active: false,
+      active: true,
       nodes: [
         {
           id: 'n1_tg_trigger',
@@ -275,7 +275,7 @@ return {
       description:
         'Chạy tự động vào các khung giờ Flash Sale (0h, 9h, 12h, 15h, 18h, 21h): Lọc deal giảm >40% + hoa hồng cao -> Gắn Link Affiliate -> AI viết caption -> Đăng đồng loạt Telegram Channel & Facebook Page.',
       projectId: SHOPEE_MMO_PROJECT_ID,
-      active: false,
+      active: true,
       nodes: [
         {
           id: 'fs_1_cron',
@@ -370,7 +370,7 @@ return { ...deals[0], slot: new Date().getHours() + ':00' };`,
       description:
         'Đọc hàng đợi video review từ Google Sheet VideoAffiliateQueue -> AI tạo Hook 3 giây đầu + Caption viral + Bình luận ghim Link Shopee Affiliate -> Đăng TikTok/Facebook Reels -> Cập nhật Sheet.',
       projectId: SHOPEE_MMO_PROJECT_ID,
-      active: false,
+      active: true,
       nodes: [
         {
           id: 'vid_1_trigger',
@@ -444,7 +444,7 @@ return { ...deals[0], slot: new Date().getHours() + ':00' };`,
       description:
         'Bắt sự kiện khách comment "xin link / giá / mua" trên Facebook -> Tìm đúng sản phẩm trong Google Sheet -> AI trả lời tự nhiên + gửi thẳng Link Shopee Affiliate vào bình luận & inbox.',
       projectId: SHOPEE_MMO_PROJECT_ID,
-      active: false,
+      active: true,
       nodes: [
         {
           id: 'fb_1_trigger',
@@ -505,7 +505,7 @@ return { ...deals[0], slot: new Date().getHours() + ':00' };`,
       description:
         'Mỗi sáng 08:00: Quét top sản phẩm hoa hồng cao -> AI viết 3 kịch bản video ngắn 30s (Hook - Nỗi đau - Giải pháp - CTA giỏ hàng vàng) -> Lưu Google Sheet TikTokKOCScripts & gửi Telegram.',
       projectId: SHOPEE_MMO_PROJECT_ID,
-      active: false,
+      active: true,
       nodes: [
         {
           id: 'koc_1_cron',
@@ -569,7 +569,7 @@ return { ...deals[0], slot: new Date().getHours() + ':00' };`,
       description:
         'Lấy từ khóa từ Google Sheet SEOReviewKeywords -> AI viết bài Review Top 5 chuẩn SEO 1.500 từ có bảng so sánh + nút Mua Shopee/Lazada -> Đẩy qua Webhook đăng WordPress/Blog kiếm tiền thụ động 24/7.',
       projectId: SHOPEE_MMO_PROJECT_ID,
-      active: false,
+      active: true,
       nodes: [
         {
           id: 'seo_1_cron',
@@ -633,7 +633,7 @@ return { ...deals[0], slot: new Date().getHours() + ':00' };`,
       description:
         'Webhook nhận tên sản phẩm khách cần mua -> Tự tạo link so sánh Shopee, Lazada, Tiki qua mạng lưới AccessTrade/Ecomobi -> Chọn link hoa hồng cao nhất & chia hoàn tiền giữ chân khách hàng quay lại.',
       projectId: SHOPEE_MMO_PROJECT_ID,
-      active: false,
+      active: true,
       nodes: [
         {
           id: 'cb_1_webhook',
@@ -689,7 +689,7 @@ return {
       description:
         'Khách đăng ký nhận quà miễn phí -> Lưu Google Sheet DigitalLeads -> Gửi quà qua Gmail -> Chờ 24h (Flow Wait) -> AI gửi chuỗi email bán Ebook/Template + thanh toán tự động VietQR/MoMo.',
       projectId: SHOPEE_MMO_PROJECT_ID,
-      active: false,
+      active: true,
       nodes: [
         {
           id: 'dp_1_form',
@@ -764,7 +764,7 @@ return {
       description:
         'Mỗi 4 giờ quét nguồn tuyển dụng / dự án tự động hóa & thiết kế web -> AI chấm điểm độ phù hợp + soạn sẵn thư chào giá -> Lưu Google Sheet FreelanceLeads & báo Telegram chốt đơn ngay.',
       projectId: SHOPEE_MMO_PROJECT_ID,
-      active: false,
+      active: true,
       nodes: [
         {
           id: 'fl_1_cron',
@@ -839,7 +839,7 @@ return {
       description:
         'Chạy tự động lúc 21:00 mỗi tối: Tổng hợp dữ liệu từ Google Sheet Shopee Affiliate, Flash Sale, Digital Leads, Freelance -> AI phân tích kênh nào ra tiền nhiều nhất & gợi ý tối ưu ngày mai -> Gửi Telegram.',
       projectId: SHOPEE_MMO_PROJECT_ID,
-      active: false,
+      active: true,
       nodes: [
         {
           id: 'rp_1_cron',

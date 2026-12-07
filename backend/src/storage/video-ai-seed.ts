@@ -26,7 +26,7 @@ export function createVideoAIStudioWorkflows(): IWorkflow[] {
       description:
         'Nhận mô tả sản phẩm từ Telegram (/videoqc) -> AGY Agent viết kịch bản quảng cáo 3 phần (Hook 3s - Demo - CTA) & prompt điện ảnh chuẩn Google Veo 3 -> Render Video AI 9:16 bằng tài khoản Google Studio Pro -> Gửi kết quả về Telegram & đăng TikTok Ads.',
       projectId: VIDEO_AI_PROJECT_ID,
-      active: false,
+      active: true,
       nodes: [
         {
           id: 'va_1_trigger',
@@ -103,7 +103,7 @@ export function createVideoAIStudioWorkflows(): IWorkflow[] {
       description:
         'Chạy theo lịch hàng ngày hoặc qua lệnh /videogiaitri trên Telegram -> AGY Agent nghĩ ý tưởng giải trí triệu view (ASMR, thú cưng hài, Sci-Fi, POV...) -> Render bằng Google Veo 3 Studio Pro -> Đăng tự động lên TikTok/Reels.',
       projectId: VIDEO_AI_PROJECT_ID,
-      active: false,
+      active: true,
       nodes: [
         {
           id: 've_1_cron',
@@ -170,7 +170,7 @@ export function createVideoAIStudioWorkflows(): IWorkflow[] {
       description:
         'Gửi bất kỳ link YouTube nào (kèm khung giờ VD: 0:15-0:45) vào Telegram -> Tự cắt đoạn highlight 9:16 -> AGY Agent viết caption chạy quảng cáo TikTok -> Đăng TikTok / Reels & gửi file về Telegram.',
       projectId: VIDEO_AI_PROJECT_ID,
-      active: false,
+      active: true,
       nodes: [
         {
           id: 'ytc_1_trigger',
@@ -246,7 +246,7 @@ export function createVideoAIStudioWorkflows(): IWorkflow[] {
       description:
         'Gửi link YouTube vào Telegram rồi bấm nút "🎵 Tách âm thanh MP3" -> Tự tách âm thanh đoạn chọn -> Lưu Google Drive / Kho Media -> Gửi kết quả về Telegram để ghép nhạc nền video quảng cáo.',
       projectId: VIDEO_AI_PROJECT_ID,
-      active: false,
+      active: true,
       nodes: [
         {
           id: 'yta_1_trigger',

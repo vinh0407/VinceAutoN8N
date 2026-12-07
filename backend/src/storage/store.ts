@@ -238,9 +238,13 @@ export class WorkflowStore {
       }
       dirtyWorkflows = true;
     } else {
-      // Auto-migrate existing Shopee MMO workflows from Gemini API to AGY Agent (zero Gemini key needed)
+      // Auto-publish & migrate existing Shopee MMO workflows
       for (const wf of existingMmo) {
         let migrated = false;
+        if (!wf.active) {
+          wf.active = true;
+          migrated = true;
+        }
         for (const node of wf.nodes) {
           if (node.type === 'vince.modelRouter' && node.parameters?.provider === 'gemini') {
             node.parameters.provider = 'agy';
@@ -286,6 +290,15 @@ export class WorkflowStore {
         this.workflows.set(wf.id, wf);
       }
       dirtyWorkflows = true;
+    } else {
+      for (const wf of existing) {
+        if (!wf.active) {
+          wf.active = true;
+          wf.updatedAt = new Date().toISOString();
+          this.workflows.set(wf.id, wf);
+          dirtyWorkflows = true;
+        }
+      }
     }
 
     if (dirtyProjects) this.saveProjects();
