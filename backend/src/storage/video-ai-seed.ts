@@ -79,7 +79,7 @@ export function createVideoAIStudioWorkflows(): IWorkflow[] {
           type: 'vince.telegram',
           position: [990, 310],
           parameters: {
-            botToken: '{{ $env.TELEGRAM_BOT_TOKEN }}',
+            botToken: '{{ $env.VIDEO_AI_TELEGRAM_BOT_TOKEN || $env.TELEGRAM_BOT_TOKEN }}',
             chatId: '{{ $json.chatId || "1869249751" }}',
             message:
               '🎥 *VIDEO QUẢNG CÁO GOOGLE VEO 3 (STUDIO PRO)*\n• Trạng thái: {{ $json.status }}\n• Ghi chú: {{ $json.apiNote }}\n• Link mở Google Studio Pro: {{ $json.studioDirectUrl }}\n• Video URL: {{ $json.videoUrl || "(Mở Studio Pro để tải)" }}',
@@ -147,7 +147,7 @@ export function createVideoAIStudioWorkflows(): IWorkflow[] {
           type: 'vince.telegram',
           position: [990, 220],
           parameters: {
-            botToken: '{{ $env.TELEGRAM_BOT_TOKEN }}',
+            botToken: '{{ $env.VIDEO_AI_TELEGRAM_BOT_TOKEN || $env.TELEGRAM_BOT_TOKEN }}',
             chatId: '{{ $json.chatId || "1869249751" }}',
             message:
               '🍿 *VIDEO AI GIẢI TRÍ GOOGLE VEO 3*\n• Trạng thái: {{ $json.status }}\n• {{ $json.apiNote }}\n• Studio Pro: {{ $json.studioDirectUrl }}\n• Flow Studio: {{ $json.flowDirectUrl }}',
@@ -222,7 +222,7 @@ export function createVideoAIStudioWorkflows(): IWorkflow[] {
           type: 'vince.telegram',
           position: [990, 310],
           parameters: {
-            botToken: '{{ $env.TELEGRAM_BOT_TOKEN }}',
+            botToken: '{{ $env.VIDEO_AI_TELEGRAM_BOT_TOKEN || $env.TELEGRAM_BOT_TOKEN }}',
             chatId: '{{ $json.chatId || "1869249751" }}',
             message:
               '✂️ *ĐÃ XỬ LÝ CẮT VIDEO YOUTUBE → TIKTOK ADS*\n• Video: {{ $json.title }}\n• Đoạn cắt: {{ $json.startTime }} → {{ $json.endTime }} ({{ $json.aspectRatio }})\n• File: {{ $json.mediaApiPath || "Lệnh sẵn sàng: " + $json.recommendedCommand }}\n\n📝 *Caption Ads:*\n{{ $json.aiResponse }}',
@@ -286,7 +286,7 @@ export function createVideoAIStudioWorkflows(): IWorkflow[] {
           type: 'vince.telegram',
           position: [1000, 220],
           parameters: {
-            botToken: '{{ $env.TELEGRAM_BOT_TOKEN }}',
+            botToken: '{{ $env.VIDEO_AI_TELEGRAM_BOT_TOKEN || $env.TELEGRAM_BOT_TOKEN }}',
             chatId: '{{ $json.chatId || "1869249751" }}',
             message:
               '🎵 *ĐÃ TÁCH ÂM THANH YOUTUBE MP3*\n• Nguồn: {{ $json.title }}\n• Đoạn âm thanh: {{ $json.startTime }} → {{ $json.endTime }}\n• Tải file / Lệnh: {{ $json.mediaApiPath || $json.recommendedCommand }}',

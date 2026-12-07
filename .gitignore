@@ -7,3 +7,5 @@ dist/
 /data/
 data/
 backend/data/
+telegram_vince_bots.json
+.playwright-cli/
