@@ -41,7 +41,10 @@ export class OpenAIProvider implements IAIProvider {
       throw new Error(`Chưa nhập API Key cho endpoint ${baseUrl}.`);
     }
 
-    const endpoint = baseUrl.endsWith('/chat/completions') ? baseUrl : `${baseUrl}/chat/completions`;
+    const endpoint =
+      baseUrl.endsWith('/chat/completions') || baseUrl.endsWith('/openai')
+        ? baseUrl
+        : `${baseUrl}/chat/completions`;
 
     try {
       const formattedMessages = messages.map((m) => ({
