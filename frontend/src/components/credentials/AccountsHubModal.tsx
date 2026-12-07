@@ -204,6 +204,37 @@ export const AccountsHubModal: React.FC<AccountsHubModalProps> = ({ onClose }) =
     await loadAccounts();
   };
 
+  // Shopee MMO 1-Click Auto-Create Google Sheet (7 Tabs) & Telegram Bot Binder
+  const [mmoSheetInput, setMmoSheetInput] = useState('');
+  const [mmoBotToken, setMmoBotToken] = useState('');
+  const [mmoSettingUp, setMmoSettingUp] = useState(false);
+  const [mmoResult, setMmoResult] = useState<{ text: string; url?: string } | null>(null);
+
+  const handleAutoSetupShopeeMMO = async () => {
+    setMmoSettingUp(true);
+    setMmoResult(null);
+    try {
+      const res = await axios.post('/api/google-sheets/auto-setup', {
+        accessToken: activePlatform === 'google' && token.trim().startsWith('ya29.') ? token.trim() : undefined,
+        spreadsheetUrlOrId: mmoSheetInput.trim() || undefined,
+        botToken: mmoBotToken.trim() || (activePlatform === 'telegram' ? token.trim() : undefined),
+      });
+      if (res.data?.success) {
+        setMmoResult({
+          text: res.data.message || 'Đã thiết lập xong Google Sheet & Bot Shopee MMO!',
+          url: res.data.spreadsheetUrl || undefined,
+        });
+        await loadAccounts();
+      }
+    } catch (err: any) {
+      setMmoResult({
+        text: `Lỗi: ${err.response?.data?.error || err.message || 'Không thể tự tạo Sheet'}`,
+      });
+    } finally {
+      setMmoSettingUp(false);
+    }
+  };
+
   return (
     <div className="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center p-4">
       <div className="w-[960px] max-w-[96vw] h-[84vh] bg-[#16161a] border border-[#2c2c34] rounded-2xl shadow-2xl flex flex-col overflow-hidden">
@@ -264,6 +295,74 @@ export const AccountsHubModal: React.FC<AccountsHubModalProps> = ({ onClose }) =
 
           {/* Right Content */}
           <div className="flex-1 overflow-y-auto p-5 space-y-5">
+            {(activePlatform === 'google' || activePlatform === 'telegram') && (
+              <div className="p-4 rounded-xl bg-gradient-to-br from-orange-500/10 via-[#1b1b21] to-emerald-500/10 border border-orange-500/30 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center space-x-2 text-xs font-bold text-orange-300">
+                    <Sparkles className="w-4 h-4 text-orange-400" />
+                    <span>⚡ Tự Tạo Google Sheet Shopee MMO (7 Tab) & Gắn Bot Telegram Mới</span>
+                  </div>
+                  <a
+                    href="https://sheets.new"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-[11px] px-2 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30 transition"
+                  >
+                    + Mở sheets.new
+                  </a>
+                </div>
+                <p className="text-[11px] text-zinc-300 leading-relaxed">
+                  Nếu đã nhập <b>Google OAuth Token (ya29...)</b>, bấm nút bên dưới để tự động tạo file Google Sheet 7 tab
+                  (<i>ShopeeAffiliateHub, FlashSaleDeals, VideoAffiliateQueue, TikTokKOCScripts, SEOReviewKeywords, DigitalLeads, FreelanceLeads</i>)
+                  và gắn vào toàn bộ 10 workflow. Hoặc dán trực tiếp link Google Sheet & Token Bot Telegram Shopee mới:
+                </p>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                  <input
+                    type="text"
+                    value={mmoSheetInput}
+                    onChange={(e) => setMmoSheetInput(e.target.value)}
+                    placeholder="Dán Link Google Sheet (để trống nếu muốn API tự tạo)"
+                    className="w-full bg-[#121216] border border-[#2d2d37] rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-orange-400"
+                  />
+                  <input
+                    type="password"
+                    value={mmoBotToken}
+                    onChange={(e) => setMmoBotToken(e.target.value)}
+                    placeholder="Token Bot Telegram Shopee mới (từ @BotFather)"
+                    className="w-full bg-[#121216] border border-[#2d2d37] rounded-lg px-2.5 py-1.5 text-xs font-mono text-white focus:outline-none focus:border-orange-400"
+                  />
+                </div>
+                <div className="flex items-center justify-between gap-3">
+                  <div className="text-[11px] text-emerald-300 truncate">
+                    {mmoResult && (
+                      <span>
+                        {mmoResult.text}{' '}
+                        {mmoResult.url && (
+                          <a
+                            href={mmoResult.url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="underline text-sky-300 ml-1"
+                          >
+                            Mở Sheet →
+                          </a>
+                        )}
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleAutoSetupShopeeMMO}
+                    disabled={mmoSettingUp}
+                    className="shrink-0 flex items-center space-x-1.5 px-3.5 py-1.5 rounded-lg bg-orange-500 hover:bg-orange-400 text-white text-xs font-semibold transition cursor-pointer disabled:opacity-50"
+                  >
+                    {mmoSettingUp ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+                    <span>Tự tạo & Gắn vào 10 Workflow</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* Add new account for selected platform */}
             <form
               onSubmit={handleAddAccount}

@@ -1,4 +1,6 @@
+import axios from 'axios';
 import { createPiece, createAction } from '../framework.js';
+import { globalAccountsStore } from '../../storage/accounts-store.js';
 
 export const googleSheetsPiece = createPiece({
   name: 'googleSheets',
@@ -42,6 +44,36 @@ export const googleSheetsPiece = createPiece({
           values = typeof rowData === 'string' ? JSON.parse(rowData) : rowData;
         } catch {
           values = [rowData];
+        }
+
+        const googleAcc = globalAccountsStore.getDefaultByPlatform('google');
+        const token = googleAcc?.token?.trim() || '';
+        const cleanId = String(spreadsheetId || '').trim();
+        const isRealSheetId = Boolean(cleanId) && !cleanId.includes('{{') && !cleanId.includes('CHUA_GAN');
+
+        if (token.startsWith('ya29.') && isRealSheetId) {
+          try {
+            const range = `${sheetName || 'Sheet1'}!A1`;
+            const apiRes = await axios.post(
+              `https://sheets.googleapis.com/v4/spreadsheets/${cleanId}/values/${encodeURIComponent(range)}:append`,
+              { values: [Array.isArray(values) ? values : [values]] },
+              {
+                params: { valueInputOption: 'USER_ENTERED' },
+                headers: { Authorization: `Bearer ${token}` },
+                timeout: 12000,
+              }
+            );
+            return {
+              status: 'appended_live_google_sheets',
+              spreadsheetId: cleanId,
+              sheetName,
+              updatedRange: apiRes.data?.updates?.updatedRange,
+              valuesAppended: values,
+              appendedAt: new Date().toISOString(),
+            };
+          } catch (err: any) {
+            context.log(`[GoogleSheets] API append warning: ${err?.response?.data?.error?.message || err?.message}`);
+          }
         }
 
         return {

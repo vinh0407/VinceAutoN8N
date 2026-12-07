@@ -112,6 +112,7 @@ export interface IProject {
 export interface IWorkflow {
   id: string;
   name: string;
+  description?: string;
   projectId?: string;
   nodes: INode[];
   connections: IConnection[];

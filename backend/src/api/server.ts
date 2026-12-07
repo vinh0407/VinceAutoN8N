@@ -8,6 +8,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 import { globalNodeRegistry } from '../nodes/registry.js';
 import { globalWorkflowStore } from '../storage/store.js';
 import { globalAccountsStore } from '../storage/accounts-store.js';
+import { SHOPEE_MMO_SHEET_SCHEMA } from '../storage/mmo-seed.js';
 import { WorkflowRunner } from '../engine/runner.js';
 import { AIWorkflowBuilder } from '../ai/workflow-builder.js';
 import { SelfHealingEngine } from '../ai/self-healing.js';
@@ -759,6 +760,138 @@ export function createServer() {
     const ok = globalAccountsStore.remove(req.params.id);
     if (ok) void globalCloudBackup.push();
     res.json({ success: ok });
+  });
+
+  // 6c. Shopee Affiliate & Multi-Stream MMO Project Seed + Google Sheets Auto-Create (API v4)
+  app.get('/api/google-sheets/mmo-schema', (_req, res) => {
+    res.json({ success: true, schema: SHOPEE_MMO_SHEET_SCHEMA });
+  });
+
+  app.post('/api/projects/seed-shopee-mmo', (req, res) => {
+    const { spreadsheetId, botToken } = req.body || {};
+    const result = globalWorkflowStore.ensureShopeeMMOProject(spreadsheetId, botToken);
+    if (botToken) globalTelegramPoller.refresh();
+    void globalCloudBackup.push();
+    res.json({
+      success: true,
+      project: result.project,
+      workflowCount: result.workflows.length,
+      workflows: result.workflows,
+    });
+  });
+
+  app.post('/api/google-sheets/auto-setup', async (req, res) => {
+    try {
+      const { accessToken, spreadsheetUrlOrId, botToken, title } = req.body || {};
+      const storedGoogle = globalAccountsStore.getDefaultByPlatform('google');
+      const rawToken = String(accessToken || storedGoogle?.token || '').trim();
+      const sheetTitle = String(title || SHOPEE_MMO_SHEET_SCHEMA.title).trim();
+
+      let finalSpreadsheetId = '';
+      let finalSpreadsheetUrl = '';
+      let mode: 'created_via_google_api' | 'bound_existing_sheet' | 'ready_for_oauth' = 'ready_for_oauth';
+
+      // Case 1: User provided an existing Sheet URL or ID -> extract & bind directly
+      if (spreadsheetUrlOrId && String(spreadsheetUrlOrId).trim()) {
+        const raw = String(spreadsheetUrlOrId).trim();
+        const m = raw.match(/\/spreadsheets\/d\/([a-zA-Z0-9-_]+)/);
+        finalSpreadsheetId = m ? m[1] : raw;
+        finalSpreadsheetUrl = `https://docs.google.com/spreadsheets/d/${finalSpreadsheetId}/edit`;
+        mode = 'bound_existing_sheet';
+      }
+
+      // Case 2: Valid Google OAuth token (ya29...) -> create REAL Google Sheet with all 7 MMO tabs via Sheets API v4
+      if (rawToken.startsWith('ya29.')) {
+        if (!finalSpreadsheetId) {
+          const createRes = await axios.post(
+            'https://sheets.googleapis.com/v4/spreadsheets',
+            {
+              properties: { title: sheetTitle },
+              sheets: SHOPEE_MMO_SHEET_SCHEMA.tabs.map((tab, idx) => ({
+                properties: {
+                  sheetId: idx + 1,
+                  title: tab.name,
+                  gridProperties: { frozenRowCount: 1 },
+                },
+              })),
+            },
+            {
+              headers: { Authorization: `Bearer ${rawToken}` },
+              timeout: 15000,
+            }
+          );
+          finalSpreadsheetId = String(createRes.data.spreadsheetId || '');
+          finalSpreadsheetUrl = String(
+            createRes.data.spreadsheetUrl || `https://docs.google.com/spreadsheets/d/${finalSpreadsheetId}/edit`
+          );
+          mode = 'created_via_google_api';
+        }
+
+        // Batch-write all header rows + sample rows into the created/bound Sheet
+        if (finalSpreadsheetId) {
+          await axios.post(
+            `https://sheets.googleapis.com/v4/spreadsheets/${finalSpreadsheetId}/values:batchUpdate`,
+            {
+              valueInputOption: 'USER_ENTERED',
+              data: SHOPEE_MMO_SHEET_SCHEMA.tabs.map((tab) => ({
+                range: `${tab.name}!A1`,
+                values: [tab.headers, tab.sampleRow],
+              })),
+            },
+            {
+              headers: { Authorization: `Bearer ${rawToken}` },
+              timeout: 15000,
+            }
+          );
+        }
+      }
+
+      // Save to AccountsHub + Bind into all 10 Shopee MMO workflows
+      if (finalSpreadsheetId && storedGoogle) {
+        globalAccountsStore.addResource(storedGoogle.id, {
+          id: finalSpreadsheetId,
+          name: sheetTitle,
+          extra: 'Shopee MMO Master Sheet',
+        });
+      }
+
+      const cleanBotToken = typeof botToken === 'string' && botToken.trim() ? botToken.trim() : undefined;
+      if (cleanBotToken) {
+        globalWorkflowStore.setCredentials({ SHOPEE_TELEGRAM_BOT_TOKEN: cleanBotToken });
+        globalAccountsStore.upsert({
+          platform: 'telegram',
+          label: 'Bot Telegram Shopee Affiliate MMO',
+          identifier: 'Shopee Affiliate Bot',
+          token: cleanBotToken,
+        });
+      }
+
+      const seeded = globalWorkflowStore.ensureShopeeMMOProject(finalSpreadsheetId || undefined, cleanBotToken);
+      const updatedWorkflows = globalWorkflowStore.bindShopeeMMOConfig(finalSpreadsheetId || undefined, cleanBotToken);
+      if (cleanBotToken) {
+        globalTelegramPoller.refresh();
+      }
+      void globalCloudBackup.push();
+
+      return res.json({
+        success: true,
+        mode,
+        spreadsheetId: finalSpreadsheetId,
+        spreadsheetUrl: finalSpreadsheetUrl,
+        updatedWorkflows,
+        project: seeded.project,
+        tabsCount: SHOPEE_MMO_SHEET_SCHEMA.tabs.length,
+        message:
+          mode === 'created_via_google_api'
+            ? `Đã tự tạo Google Sheet "${sheetTitle}" với ${SHOPEE_MMO_SHEET_SCHEMA.tabs.length} tab & gắn tự động vào ${updatedWorkflows} workflow!`
+            : mode === 'bound_existing_sheet'
+              ? `Đã gắn Google Sheet ID (${finalSpreadsheetId}) vào ${updatedWorkflows} workflow Shopee MMO!`
+              : 'Chưa có Google OAuth Token (ya29...) trong Kho Tài Khoản. Hãy kết nối Google hoặc dán link Sheet để gắn tự động.',
+      });
+    } catch (err: any) {
+      const apiMsg = err?.response?.data?.error?.message || err?.message || 'Lỗi tạo Google Sheet';
+      return res.status(500).json({ success: false, error: apiMsg });
+    }
   });
 
   // 7. Credentials Management

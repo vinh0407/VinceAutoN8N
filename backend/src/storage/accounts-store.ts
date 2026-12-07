@@ -148,6 +148,11 @@ class AccountsStore {
     return acc;
   }
 
+  getDefaultByPlatform(platform: AccountPlatform): IConnectedAccount | undefined {
+    const list = this.readAll().filter((a) => a.platform === platform);
+    return list.find((a) => a.isDefault) || list[0];
+  }
+
   remove(id: string): boolean {
     const list = this.readAll();
     const next = list.filter((a) => a.id !== id);

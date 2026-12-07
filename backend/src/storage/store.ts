@@ -10,6 +10,11 @@ import {
   IDataTable,
   IDataTableRow,
 } from '../engine/types.js';
+import {
+  SHOPEE_MMO_PROJECT_ID,
+  createShopeeMMOProject,
+  createShopeeMMOWorkflows,
+} from './mmo-seed.js';
 
 export class WorkflowStore {
   private dataDir: string;
@@ -175,6 +180,78 @@ export class WorkflowStore {
         this.executionHistory = [];
       }
     }
+
+    // Auto-ensure Shopee Affiliate & Multi-Stream MMO project is available on frontend
+    this.ensureShopeeMMOProject();
+  }
+
+  ensureShopeeMMOProject(spreadsheetId?: string, botToken?: string): { project: IProject; workflows: IWorkflow[] } {
+    let project = this.projects.get(SHOPEE_MMO_PROJECT_ID);
+    let dirtyProjects = false;
+    let dirtyWorkflows = false;
+
+    if (!project) {
+      project = createShopeeMMOProject();
+      this.projects.set(project.id, project);
+      dirtyProjects = true;
+    }
+
+    const existingMmo = this.getWorkflowsByProject(SHOPEE_MMO_PROJECT_ID);
+    if (existingMmo.length === 0) {
+      const seeded = createShopeeMMOWorkflows(spreadsheetId);
+      for (const wf of seeded) {
+        this.workflows.set(wf.id, wf);
+      }
+      dirtyWorkflows = true;
+    }
+
+    if (dirtyProjects) this.saveProjects();
+    if (dirtyWorkflows) this.saveWorkflows();
+
+    if (spreadsheetId || botToken) {
+      this.bindShopeeMMOConfig(spreadsheetId, botToken);
+    }
+
+    return {
+      project,
+      workflows: this.getWorkflowsByProject(SHOPEE_MMO_PROJECT_ID),
+    };
+  }
+
+  bindShopeeMMOConfig(spreadsheetId?: string, botToken?: string): number {
+    let updatedCount = 0;
+    const cleanSheet = spreadsheetId?.trim();
+    const cleanToken = botToken?.trim();
+
+    for (const wf of this.getWorkflowsByProject(SHOPEE_MMO_PROJECT_ID)) {
+      let changed = false;
+      for (const node of wf.nodes) {
+        if (cleanSheet && node.parameters && ('spreadsheetId' in node.parameters || node.type.includes('googleSheets'))) {
+          node.parameters.spreadsheetId = cleanSheet;
+          changed = true;
+        }
+        if (
+          cleanToken &&
+          node.parameters &&
+          (node.type === 'vince.telegram' ||
+            String(node.parameters.app || '').toLowerCase() === 'telegram' ||
+            'botToken' in node.parameters)
+        ) {
+          node.parameters.botToken = cleanToken;
+          changed = true;
+        }
+      }
+      if (changed) {
+        wf.updatedAt = new Date().toISOString();
+        this.workflows.set(wf.id, wf);
+        updatedCount++;
+      }
+    }
+
+    if (updatedCount > 0) {
+      this.saveWorkflows();
+    }
+    return updatedCount;
   }
 
   private saveProjects() {
