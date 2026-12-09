@@ -35,9 +35,11 @@ export class TriggerCronNode implements INodeType {
     inputData: INodeExecutionData[],
     node: INode
   ): Promise<INodeExecutionData[]> {
+    const incoming = inputData[0]?.json || {};
     return [
       {
         json: {
+          ...incoming,
           timestamp: new Date().toISOString(),
           triggeredBy: 'cron',
           cronExpression: node.parameters.cronExpression || '0 8 * * *',

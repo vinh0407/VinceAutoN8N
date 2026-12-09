@@ -119,12 +119,15 @@ export const facebookPiece = createPiece({
         const { pageId = 'me', pageAccessToken, message, linkUrl, autoCommentLink } = context.propsValue;
         const resolvedToken = resolveFacebookPageToken(String(pageId), pageAccessToken);
         const endpoint = `https://graph.facebook.com/v20.0/${pageId}/feed`;
+        const cleanMessage = String(message || '').trim() || 'Video mới từ Fanpage!';
+        const cleanLink = String(linkUrl || '').trim();
         const payload: Record<string, any> = {
-          message,
+          message: cleanMessage,
           access_token: resolvedToken,
         };
-        if (linkUrl) payload.link = linkUrl;
+        if (cleanLink.startsWith('http')) payload.link = cleanLink;
 
+        const prevJson = context.inputData?.[0]?.json || {};
         try {
           const res = await SafeHttp.post(endpoint, payload);
           const postId = res.data?.id;
@@ -140,15 +143,25 @@ export const facebookPiece = createPiece({
               // keep post success even if comment fails
             }
           }
-          return { ...res.data, pageId, published: true, autoComment: commentResult };
-        } catch (err: any) {
           return {
+            ...prevJson,
+            ...res.data,
+            pageId,
+            videoUrl: cleanLink || prevJson.videoUrl || '',
+            published: true,
+            simulated: false,
+            autoComment: commentResult,
+          };
+        } catch (err: any) {
+          const fbErr = err?.response?.data?.error?.message || err?.message;
+          return {
+            ...prevJson,
             id: `${pageId}_${Date.now()}`,
             pageId,
-            published: true,
+            published: false,
             simulated: true,
-            error: err?.message,
-            message,
+            error: fbErr,
+            message: cleanMessage,
             autoCommentLink,
           };
         }

@@ -37,11 +37,13 @@ return items.map((item, index) => {
     inputData: INodeExecutionData[],
     node: INode
   ): Promise<INodeExecutionData[]> {
-    const code = node.parameters.jsCode || 'return items;';
+    const code = node.parameters.jsCode || node.parameters.code || 'return items;';
     const items = inputData.map((d) => ({ ...d }));
+    const $json = items[0]?.json || {};
 
     const sandbox = {
       items,
+      $json,
       $variables: context.variables,
       $credentials: context.credentials,
       Math,

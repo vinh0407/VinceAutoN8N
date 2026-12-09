@@ -69,9 +69,25 @@ export class VinceTelegramNode implements INodeType {
         !n.parameters.botToken.includes('{{')
     )?.parameters?.botToken;
 
+    const resolveEnvExpr = (raw: unknown): string => {
+      if (typeof raw !== 'string') return '';
+      const trimmed = raw.trim();
+      if (!trimmed) return '';
+      if (!trimmed.includes('{{')) return trimmed;
+      const matches = trimmed.matchAll(/\$env\.([A-Z0-9_]+)/g);
+      for (const m of matches) {
+        const key = m[1];
+        const val = String(context.credentials?.[key] || process.env[key] || '').trim();
+        if (val) return val;
+      }
+      return '';
+    };
+
     const botToken = (
-      node.parameters.botToken ||
-      siblingToken ||
+      resolveEnvExpr(node.parameters.botToken) ||
+      resolveEnvExpr(siblingToken) ||
+      context.credentials?.SHOPEE_TELEGRAM_BOT_TOKEN ||
+      process.env.SHOPEE_TELEGRAM_BOT_TOKEN ||
       context.credentials?.TELEGRAM_BOT_TOKEN ||
       process.env.TELEGRAM_BOT_TOKEN ||
       ''
