@@ -1,0 +1,662 @@
+import fs from 'fs';
+import path from 'path';
+import axios from 'axios';
+import { v4 as uuidv4 } from 'uuid';
+import { globalWorkflowStore } from '../storage/store.js';
+import { globalCloudBackup } from '../storage/cloud-backup.js';
+import { globalAIRouter } from '../ai/router.js';
+
+export interface IAntigravityChatMsg {
+  role: 'user' | 'assistant';
+  content: string;
+  at: string;
+}
+
+export interface IAntigravitySession {
+  id: string;
+  title: string;
+  projectRepo: string; // e.g. "vinh0407/VinceAutoN8N"
+  projectName: string;
+  messages: IAntigravityChatMsg[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+interface IAntigravityStoreData {
+  activeSessionByChat: Record<string, string>;
+  activeRepoByChat: Record<string, string>;
+  sessions: IAntigravitySession[];
+}
+
+const DEFAULT_REPO = process.env.GITHUB_DEFAULT_REPO || 'vinh0407/VinceAutoN8N';
+
+class AntigravityBotEngine {
+  private pendingInput = new Map<string, { type: 'editcode' | 'createfile'; expiresAt: number }>();
+
+  private storePath(): string {
+    return path.join(globalWorkflowStore.getDataDir(), 'antigravity-chats.json');
+  }
+
+  private readStore(): IAntigravityStoreData {
+    try {
+      const p = this.storePath();
+      if (!fs.existsSync(p)) {
+        return { activeSessionByChat: {}, activeRepoByChat: {}, sessions: [] };
+      }
+      const parsed = JSON.parse(fs.readFileSync(p, 'utf-8'));
+      return {
+        activeSessionByChat: parsed.activeSessionByChat || {},
+        activeRepoByChat: parsed.activeRepoByChat || {},
+        sessions: Array.isArray(parsed.sessions) ? parsed.sessions : [],
+      };
+    } catch {
+      return { activeSessionByChat: {}, activeRepoByChat: {}, sessions: [] };
+    }
+  }
+
+  private writeStore(data: IAntigravityStoreData) {
+    const p = this.storePath();
+    const dir = path.dirname(p);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(p, JSON.stringify(data, null, 2));
+    void globalCloudBackup.push();
+  }
+
+  private getGitHubToken(): string {
+    const creds = globalWorkflowStore.getCredentials() || {};
+    return String(
+      creds.GITHUB_TOKEN ||
+        creds.GITHUB_BACKUP_TOKEN ||
+        process.env.GITHUB_TOKEN ||
+        process.env.GITHUB_BACKUP_TOKEN ||
+        ''
+    ).trim();
+  }
+
+  private ghHeaders(token: string) {
+    return {
+      Authorization: `Bearer ${token}`,
+      Accept: 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2022-11-28',
+      'User-Agent': 'vinceauto-antigravity-bot',
+    };
+  }
+
+  private getOrCreateSession(chatKey: string, forceNew = false): { data: IAntigravityStoreData; session: IAntigravitySession } {
+    const data = this.readStore();
+    const repo = data.activeRepoByChat[chatKey] || DEFAULT_REPO;
+    const activeId = data.activeSessionByChat[chatKey];
+    let session = !forceNew && activeId ? data.sessions.find((s) => s.id === activeId) : undefined;
+    if (!session) {
+      const now = new Date().toISOString();
+      session = {
+        id: `ag_${uuidv4().slice(0, 8)}`,
+        title: `Phiên mới (${repo.split('/').pop() || repo})`,
+        projectRepo: repo,
+        projectName: repo,
+        messages: [],
+        createdAt: now,
+        updatedAt: now,
+      };
+      data.sessions.unshift(session);
+      if (data.sessions.length > 40) data.sessions.length = 40;
+      data.activeSessionByChat[chatKey] = session.id;
+      this.writeStore(data);
+    }
+    return { data, session };
+  }
+
+  private async listGitHubRepos(): Promise<Array<{ fullName: string; isPrivate: boolean }>> {
+    const token = this.getGitHubToken();
+    const list: Array<{ fullName: string; isPrivate: boolean }> = [{ fullName: DEFAULT_REPO, isPrivate: false }];
+    if (!token) return list;
+    try {
+      const res = await axios.get('https://api.github.com/user/repos', {
+        headers: this.ghHeaders(token),
+        params: { sort: 'updated', per_page: 10 },
+        timeout: 10000,
+      });
+      if (Array.isArray(res.data)) {
+        for (const r of res.data) {
+          const fullName = String(r.full_name || '');
+          if (fullName && !list.some((x) => x.fullName === fullName)) {
+            list.push({ fullName, isPrivate: Boolean(r.private) });
+          }
+        }
+      }
+    } catch {
+      // keep default repo
+    }
+    return list;
+  }
+
+  private async listRepoFiles(repo: string, dirPath = ''): Promise<Array<{ name: string; path: string; type: 'dir' | 'file' }>> {
+    const cleanDir = dirPath.replace(/^\/+|\/+$/g, '');
+    const token = this.getGitHubToken();
+    try {
+      const url = `https://api.github.com/repos/${repo}/contents/${cleanDir}`;
+      const res = await axios.get(url, {
+        headers: token ? this.ghHeaders(token) : { Accept: 'application/vnd.github+json', 'User-Agent': 'vinceauto-antigravity-bot' },
+        timeout: 10000,
+      });
+      if (Array.isArray(res.data)) {
+        return res.data
+          .map((item: any) => ({
+            name: String(item.name),
+            path: String(item.path),
+            type: (item.type === 'dir' ? 'dir' : 'file') as 'dir' | 'file',
+          }))
+          .sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === 'dir' ? -1 : 1))
+          .slice(0, 18);
+      }
+    } catch {
+      // fallback to local workspace if running locally on same repo
+      if (repo === DEFAULT_REPO) {
+        try {
+          const rootDir = path.resolve(globalWorkflowStore.getDataDir(), '..');
+          const target = path.resolve(rootDir, cleanDir);
+          if (target.startsWith(rootDir) && fs.existsSync(target) && fs.statSync(target).isDirectory()) {
+            return fs
+              .readdirSync(target, { withFileTypes: true })
+              .filter((e) => !['node_modules', '.git', 'dist', '.playwright-cli'].includes(e.name))
+              .map((e) => ({
+                name: e.name,
+                path: cleanDir ? `${cleanDir}/${e.name}` : e.name,
+                type: (e.isDirectory() ? 'dir' : 'file') as 'dir' | 'file',
+              }))
+              .slice(0, 18);
+          }
+        } catch {
+          // ignore
+        }
+      }
+    }
+    return [];
+  }
+
+  private async readRepoFile(repo: string, filePath: string): Promise<{ content: string; sha?: string; source: 'github' | 'local' } | null> {
+    const cleanPath = filePath.replace(/^\/+/, '');
+    const token = this.getGitHubToken();
+    try {
+      const res = await axios.get(`https://api.github.com/repos/${repo}/contents/${cleanPath}`, {
+        headers: token ? this.ghHeaders(token) : { Accept: 'application/vnd.github+json', 'User-Agent': 'vinceauto-antigravity-bot' },
+        timeout: 12000,
+      });
+      if (res.data?.content) {
+        const content = Buffer.from(String(res.data.content), 'base64').toString('utf8');
+        return { content, sha: String(res.data.sha || ''), source: 'github' };
+      }
+    } catch {
+      // fallback local
+      if (repo === DEFAULT_REPO) {
+        try {
+          const rootDir = path.resolve(globalWorkflowStore.getDataDir(), '..');
+          const full = path.resolve(rootDir, cleanPath);
+          if (full.startsWith(rootDir) && fs.existsSync(full) && fs.statSync(full).isFile()) {
+            return { content: fs.readFileSync(full, 'utf8'), source: 'local' };
+          }
+        } catch {
+          // ignore
+        }
+      }
+    }
+    return null;
+  }
+
+  private async commitRepoFile(
+    repo: string,
+    filePath: string,
+    newContent: string,
+    commitMessage: string,
+    existingSha?: string
+  ): Promise<{ ok: boolean; commitUrl?: string; error?: string }> {
+    const cleanPath = filePath.replace(/^\/+/, '');
+    const token = this.getGitHubToken();
+    if (!token) {
+      return {
+        ok: false,
+        error:
+          'Chưa có GITHUB_TOKEN (quyền repo) trên Render Environment nên chưa thể commit lên GitHub khi tắt máy. Hãy thêm biến GITHUB_TOKEN vào Render Dashboard!',
+      };
+    }
+    try {
+      let sha = existingSha;
+      if (!sha) {
+        try {
+          const check = await axios.get(`https://api.github.com/repos/${repo}/contents/${cleanPath}`, {
+            headers: this.ghHeaders(token),
+            timeout: 10000,
+          });
+          sha = check.data?.sha;
+        } catch {
+          // new file
+        }
+      }
+      const res = await axios.put(
+        `https://api.github.com/repos/${repo}/contents/${cleanPath}`,
+        {
+          message: commitMessage,
+          content: Buffer.from(newContent, 'utf8').toString('base64'),
+          ...(sha ? { sha } : {}),
+        },
+        { headers: this.ghHeaders(token), timeout: 15000 }
+      );
+      return { ok: true, commitUrl: res.data?.commit?.html_url || `https://github.com/${repo}/blob/main/${cleanPath}` };
+    } catch (err: any) {
+      return { ok: false, error: err?.response?.data?.message || err?.message || 'GitHub commit error' };
+    }
+  }
+
+  /**
+   * Handle any incoming message/callback sent to @VinceUng_bot (Antigravity Mobile Mode).
+   * Returns true if handled.
+   */
+  async handleUpdate(
+    botToken: string,
+    payload: { chatId: number | string; text?: string; callbackData?: string; callbackQueryId?: string; sender?: string }
+  ): Promise<boolean> {
+    const chatKey = String(payload.chatId);
+    const raw = String(payload.text || '').trim();
+    const cbData = String(payload.callbackData || '').trim();
+
+    const reply = async (text: string, inlineKeyboard?: Array<Array<{ text: string; callback_data: string }>>) => {
+      const safeText = text.length > 3950 ? `${text.slice(0, 3920)}\n...(đã rút gọn)` : text;
+      await axios
+        .post(
+          `https://api.telegram.org/bot${botToken}/sendMessage`,
+          {
+            chat_id: payload.chatId,
+            text: safeText,
+            ...(inlineKeyboard ? { reply_markup: { inline_keyboard: inlineKeyboard } } : {}),
+          },
+          { timeout: 15000 }
+        )
+        .catch(() => undefined);
+    };
+
+    const answerCb = async (text?: string) => {
+      if (!payload.callbackQueryId) return;
+      await axios
+        .post(
+          `https://api.telegram.org/bot${botToken}/answerCallbackQuery`,
+          { callback_query_id: payload.callbackQueryId, text: text || 'OK' },
+          { timeout: 10000 }
+        )
+        .catch(() => undefined);
+    };
+
+    const showMainMenu = async () => {
+      const { data, session } = this.getOrCreateSession(chatKey);
+      const repo = data.activeRepoByChat[chatKey] || session.projectRepo || DEFAULT_REPO;
+      const ghConnected = Boolean(this.getGitHubToken());
+      await reply(
+        `🚀 ANTIGRAVITY MOBILE — @VinceUng_bot (24/7 Cloud)\n` +
+          `━━━━━━━━━━━━━━━━━━━━\n` +
+          `📁 Project đang chọn: ${repo}\n` +
+          `💬 Phiên chat hiện tại: ${session.title} (${session.messages.length} tin)\n` +
+          `☁️ Sửa code & Commit khi tắt máy: ${ghConnected ? '🟢 Đã kết nối GitHub' : '⚪ Cần thêm GITHUB_TOKEN trên Render'}\n\n` +
+          `Bạn có thể nhắn trực tiếp như đang chat trên Antigravity, hoặc bấm nút bên dưới:`,
+        [
+          [
+            { text: '📁 Chọn Project / Repo', callback_data: 'ag:projects' },
+            { text: '💬 Lịch sử Chat', callback_data: 'ag:history' },
+          ],
+          [
+            { text: '📂 Duyệt File Code', callback_data: 'ag:files:' },
+            { text: '✏️ Sửa Code & Commit', callback_data: 'ag:edit_hint' },
+          ],
+          [
+            { text: '✨ Tạo File Mới', callback_data: 'ag:create_hint' },
+            { text: '🆕 Phiên Chat Mới', callback_data: 'ag:newchat' },
+          ],
+          [{ text: '⚙️ Xem Workflows VinceAuto', callback_data: 'ag:workflows' }],
+        ]
+      );
+    };
+
+    const showProjectsMenu = async () => {
+      const repos = await this.listGitHubRepos();
+      const vinceProjects = globalWorkflowStore.getProjects();
+      const buttons: Array<Array<{ text: string; callback_data: string }>> = [];
+
+      for (const r of repos.slice(0, 6)) {
+        buttons.push([{ text: `📦 GitHub: ${r.fullName}`, callback_data: `ag:sel_repo:${r.fullName}` }]);
+      }
+      for (const p of vinceProjects.slice(0, 5)) {
+        buttons.push([{ text: `⚡ VinceAuto: ${p.name.slice(0, 32)}`, callback_data: `ag:sel_vince:${p.id}` }]);
+      }
+      buttons.push([{ text: '⬅️ Menu chính', callback_data: 'ag:menu' }]);
+
+      await reply(
+        `📁 DANH SÁCH PROJECT & REPOSITORY (${repos.length} GitHub • ${vinceProjects.length} VinceAuto)\nChọn dự án để Antigravity làm việc:`,
+        buttons
+      );
+    };
+
+    const showHistoryMenu = async () => {
+      const data = this.readStore();
+      if (data.sessions.length === 0) {
+        await reply('💬 Chưa có lịch sử chat nào. Nhắn bất kỳ câu hỏi/yêu cầu code nào để bắt đầu!', [
+          [{ text: '⬅️ Menu chính', callback_data: 'ag:menu' }],
+        ]);
+        return;
+      }
+      const buttons: Array<Array<{ text: string; callback_data: string }>> = data.sessions.slice(0, 8).map((s) => [
+        {
+          text: `💬 ${s.title.slice(0, 30)} (${s.messages.length} tin)`,
+          callback_data: `ag:open_chat:${s.id}`,
+        },
+      ]);
+      buttons.push([
+        { text: '🆕 Tạo Chat Mới', callback_data: 'ag:newchat' },
+        { text: '⬅️ Menu chính', callback_data: 'ag:menu' },
+      ]);
+      await reply(`💬 LỊCH SỬ CHAT ANTIGRAVITY (${data.sessions.length} phiên)\nBấm chọn phiên để xem lại & chat tiếp:`, buttons);
+    };
+
+    const showFilesMenu = async (dirPath = '') => {
+      const data = this.readStore();
+      const repo = data.activeRepoByChat[chatKey] || DEFAULT_REPO;
+      const entries = await this.listRepoFiles(repo, dirPath);
+      if (entries.length === 0) {
+        await reply(`📂 Không tìm thấy file nào ở "${repo}/${dirPath}".`, [[{ text: '⬅️ Menu chính', callback_data: 'ag:menu' }]]);
+        return;
+      }
+      const buttons: Array<Array<{ text: string; callback_data: string }>> = [];
+      for (const item of entries.slice(0, 12)) {
+        const cb = item.type === 'dir' ? `ag:files:${item.path}` : `ag:read:${item.path}`;
+        if (cb.length <= 62) {
+          buttons.push([{ text: `${item.type === 'dir' ? '📁' : '📄'} ${item.name}`, callback_data: cb }]);
+        }
+      }
+      buttons.push([{ text: '⬅️ Menu chính', callback_data: 'ag:menu' }]);
+      await reply(`📂 ${repo}/${dirPath || '(root)'}\nBấm để mở thư mục hoặc đọc file (hoặc gõ /read <đường_dẫn>):`, buttons);
+    };
+
+    const runEditOrCreateFile = async (mode: 'editcode' | 'createfile', input: string) => {
+      const sep = input.indexOf('|');
+      if (sep === -1) {
+        await reply(
+          mode === 'editcode'
+            ? '⚠️ Cú pháp: `/editcode đường_dẫn_file | yêu cầu sửa`\nVD: `/editcode README.md | Thêm mục hướng dẫn bot Telegram`'
+            : '⚠️ Cú pháp: `/createfile đường_dẫn_file | mô tả nội dung`\nVD: `/createfile docs/notes.md | Viết ghi chú dự án`'
+        );
+        return;
+      }
+      const filePath = input.slice(0, sep).trim();
+      const instruction = input.slice(sep + 1).trim();
+      const data = this.readStore();
+      const repo = data.activeRepoByChat[chatKey] || DEFAULT_REPO;
+
+      await reply(`⚡ Antigravity Cloud đang ${mode === 'editcode' ? 'đọc & sửa' : 'tạo mới'} file \`${filePath}\` trong \`${repo}\`...`);
+      const existing = mode === 'editcode' ? await this.readRepoFile(repo, filePath) : null;
+      if (mode === 'editcode' && !existing) {
+        await reply(`❌ Không tìm thấy file \`${filePath}\` trong repo \`${repo}\`. Dùng /files để kiểm tra đường dẫn.`);
+        return;
+      }
+
+      const aiRes = await globalAIRouter.routeAndExecute(
+        [
+          {
+            role: 'system',
+            content:
+              'Bạn là Antigravity Senior Engineer. Chỉ trả về TOÀN BỘ nội dung file code/text hoàn chỉnh sau khi chỉnh sửa (KHÔNG bọc ``` markdown, KHÔNG giải thích thừa).',
+          },
+          {
+            role: 'user',
+            content:
+              mode === 'editcode'
+                ? `File: ${filePath}\nYêu cầu sửa: ${instruction}\n\nNội dung hiện tại:\n${existing!.content.slice(0, 14000)}`
+                : `Tạo file mới: ${filePath}\nMô tả yêu cầu: ${instruction}`,
+          },
+        ],
+        'auto',
+        'agy',
+        { temperature: 0.15 }
+      );
+
+      const newContent = aiRes.text.replace(/^```[a-zA-Z0-9_-]*\n?/, '').replace(/\n?```$/, '').trim();
+      const commitRes = await this.commitRepoFile(
+        repo,
+        filePath,
+        newContent,
+        `feat(antigravity-mobile): ${instruction.slice(0, 65)}`,
+        existing?.sha
+      );
+
+      if (commitRes.ok) {
+        await reply(
+          `✅ ĐÃ ${mode === 'editcode' ? 'SỬA' : 'TẠO'} FILE & COMMIT THẲNG LÊN GITHUB (KHÔNG CẦN BẬT MÁY)!\n` +
+            `• Repo: ${repo}\n` +
+            `• File: ${filePath}\n` +
+            `• Commit: ${commitRes.commitUrl}\n` +
+            `🚀 Render/Vercel sẽ tự động deploy bản mới sau ~1–2 phút!`,
+          [[{ text: '📂 Xem Files', callback_data: 'ag:files:' }, { text: '⬅️ Menu chính', callback_data: 'ag:menu' }]]
+        );
+      } else {
+        await reply(
+          `⚠️ AGY Agent đã sinh xong code cho \`${filePath}\`, nhưng chưa commit được lên GitHub:\n${commitRes.error}\n\n📄 Đoạn code xem trước:\n${newContent.slice(0, 1500)}`
+        );
+      }
+    };
+
+    // 1. Handle Inline Keyboard Callbacks (ag:...)
+    if (cbData.startsWith('ag:')) {
+      const parts = cbData.split(':');
+      const action = parts[1];
+      const val = parts.slice(2).join(':');
+
+      if (action === 'menu') {
+        await answerCb();
+        await showMainMenu();
+        return true;
+      }
+      if (action === 'projects') {
+        await answerCb('Đang tải danh sách Project...');
+        await showProjectsMenu();
+        return true;
+      }
+      if (action === 'history') {
+        await answerCb('Đang tải lịch sử chat...');
+        await showHistoryMenu();
+        return true;
+      }
+      if (action === 'newchat') {
+        await answerCb('Đã tạo phiên chat mới');
+        this.getOrCreateSession(chatKey, true);
+        await reply('🆕 Đã bắt đầu phiên chat Antigravity mới! Hãy nhắn yêu cầu của bạn:', [
+          [{ text: '📁 Đổi Project', callback_data: 'ag:projects' }, { text: '⬅️ Menu chính', callback_data: 'ag:menu' }],
+        ]);
+        return true;
+      }
+      if (action === 'sel_repo') {
+        const data = this.readStore();
+        data.activeRepoByChat[chatKey] = val;
+        this.writeStore(data);
+        await answerCb(`Đã chọn ${val}`);
+        await reply(`✅ Đã chuyển Project sang GitHub Repo: ${val}`, [
+          [{ text: '📂 Duyệt File Code', callback_data: 'ag:files:' }, { text: '✏️ Sửa Code Cloud', callback_data: 'ag:edit_hint' }],
+        ]);
+        return true;
+      }
+      if (action === 'sel_vince') {
+        const proj = globalWorkflowStore.getProject(val);
+        const wfs = globalWorkflowStore.getWorkflowsByProject(val);
+        const lines = wfs.map((w, i) => `${i + 1}. ${w.active ? '🟢' : '⚪'} ${w.name}`).join('\n');
+        await answerCb('Đã mở dự án VinceAuto');
+        await reply(
+          `⚡ Dự án VinceAuto: ${proj?.name || val}\n(${wfs.length} workflows)\n\n${lines || '(Trống)'}\n\nGõ /workflows để hiện nút Chạy / Sửa / Xóa từng workflow.`,
+          [[{ text: '⬅️ Danh sách Project', callback_data: 'ag:projects' }]]
+        );
+        return true;
+      }
+      if (action === 'open_chat') {
+        const data = this.readStore();
+        const found = data.sessions.find((s) => s.id === val);
+        if (!found) {
+          await answerCb('Không tìm thấy phiên chat');
+          return true;
+        }
+        data.activeSessionByChat[chatKey] = found.id;
+        data.activeRepoByChat[chatKey] = found.projectRepo;
+        this.writeStore(data);
+        const preview = found.messages
+          .slice(-4)
+          .map((m) => `${m.role === 'user' ? '👤 Bạn' : '🤖 AGY'}: ${m.content.slice(0, 260)}`)
+          .join('\n\n');
+        await answerCb('Đã mở phiên chat');
+        await reply(
+          `💬 Đã mở lại phiên: ${found.title}\n📁 Project: ${found.projectRepo}\n\n${preview || '(Chưa có tin nhắn)'}\n\n👉 Nhắn tiếp bên dưới để tiếp tục cuộc trò chuyện này!`,
+          [[{ text: '🆕 Tạo Chat Mới', callback_data: 'ag:newchat' }, { text: '⬅️ Menu chính', callback_data: 'ag:menu' }]]
+        );
+        return true;
+      }
+      if (action === 'files') {
+        await answerCb('Đang đọc thư mục...');
+        await showFilesMenu(val);
+        return true;
+      }
+      if (action === 'read') {
+        const data = this.readStore();
+        const repo = data.activeRepoByChat[chatKey] || DEFAULT_REPO;
+        await answerCb('Đang đọc file...');
+        const f = await this.readRepoFile(repo, val);
+        if (!f) {
+          await reply(`❌ Không đọc được file ${val} trong ${repo}.`);
+          return true;
+        }
+        await reply(`📄 ${repo}/${val} (${f.source}):\n\n${f.content.slice(0, 3500)}`, [
+          [{ text: '✏️ Sửa file này', callback_data: 'ag:edit_hint' }, { text: '📂 Quay lại Files', callback_data: 'ag:files:' }],
+        ]);
+        return true;
+      }
+      if (action === 'edit_hint') {
+        this.pendingInput.set(chatKey, { type: 'editcode', expiresAt: Date.now() + 10 * 60 * 1000 });
+        await answerCb('Nhập đường dẫn | yêu cầu sửa');
+        await reply('✏️ Nhắn theo mẫu:\n`đường_dẫn_file | yêu cầu chỉnh sửa`\nVD: `README.md | Thêm mô tả cho @VinceUng_bot`');
+        return true;
+      }
+      if (action === 'create_hint') {
+        this.pendingInput.set(chatKey, { type: 'createfile', expiresAt: Date.now() + 10 * 60 * 1000 });
+        await answerCb('Nhập đường dẫn | mô tả file mới');
+        await reply('✨ Nhắn theo mẫu:\n`đường_dẫn_file | mô tả nội dung file mới`\nVD: `docs/mobile-guide.md | Hướng dẫn dùng bot trên điện thoại`');
+        return true;
+      }
+      if (action === 'workflows') {
+        await answerCb();
+        return false; // let TelegramPollingManager handle /workflows inline buttons
+      }
+    }
+
+    // 2. Pending interactive prompt (Edit/Create file)
+    const pending = this.pendingInput.get(chatKey);
+    if (pending && pending.expiresAt > Date.now() && raw && !raw.startsWith('/')) {
+      this.pendingInput.delete(chatKey);
+      await runEditOrCreateFile(pending.type, raw);
+      return true;
+    }
+
+    // 3. Slash Commands
+    if (raw.startsWith('/')) {
+      const m = raw.match(/^\/([a-zA-Z0-9_]+)(?:@[a-zA-Z0-9_]+)?(?:\s+([\s\S]+))?$/);
+      const cmd = (m?.[1] || '').toLowerCase();
+      const arg = (m?.[2] || '').trim();
+
+      if (cmd === 'start' || cmd === 'menu' || cmd === 'help') {
+        await showMainMenu();
+        return true;
+      }
+      if (cmd === 'projects' || cmd === 'duan') {
+        await showProjectsMenu();
+        return true;
+      }
+      if (cmd === 'history' || cmd === 'lichsu') {
+        await showHistoryMenu();
+        return true;
+      }
+      if (cmd === 'newchat' || cmd === 'moi') {
+        this.getOrCreateSession(chatKey, true);
+        await reply('🆕 Đã tạo phiên chat Antigravity mới! Nhắn yêu cầu của bạn ngay bên dưới:');
+        return true;
+      }
+      if (cmd === 'files' || cmd === 'ls') {
+        await showFilesMenu(arg);
+        return true;
+      }
+      if (cmd === 'read' || cmd === 'cat') {
+        if (!arg) {
+          await reply('⚠️ VD: `/read package.json`');
+          return true;
+        }
+        const data = this.readStore();
+        const repo = data.activeRepoByChat[chatKey] || DEFAULT_REPO;
+        const f = await this.readRepoFile(repo, arg);
+        if (!f) {
+          await reply(`❌ Không tìm thấy file \`${arg}\` trong \`${repo}\`.`);
+          return true;
+        }
+        await reply(`📄 ${repo}/${arg}:\n\n${f.content.slice(0, 3600)}`);
+        return true;
+      }
+      if (cmd === 'editcode') {
+        await runEditOrCreateFile('editcode', arg);
+        return true;
+      }
+      if (cmd === 'createfile') {
+        await runEditOrCreateFile('createfile', arg);
+        return true;
+      }
+      // Let existing workflow/MMO commands (/workflows, /create, /doanhthu, /videoqc...) fall through to TelegramPollingManager!
+      return false;
+    }
+
+    // 4. Free-form Antigravity AI Chat (with persistent session history & active project context)
+    if (raw) {
+      const { data, session } = this.getOrCreateSession(chatKey);
+      const now = new Date().toISOString();
+      if (session.messages.length === 0) {
+        session.title = raw.slice(0, 42);
+      }
+      session.messages.push({ role: 'user', content: raw, at: now });
+
+      const historyMessages = session.messages.slice(-10).map((m) => ({
+        role: m.role,
+        content: m.content,
+      }));
+
+      const aiRes = await globalAIRouter.routeAndExecute(
+        [
+          {
+            role: 'system',
+            content:
+              `Bạn là Antigravity AI Agent chạy 24/7 trên Telegram (@VinceUng_bot) cho chủ sở hữu Vinh Ưng.\n` +
+              `Project đang chọn: ${session.projectRepo}.\n` +
+              `Bạn có đầy đủ năng lực: viết code, review kiến trúc, sửa bug, thiết kế workflow VinceAuto, và hướng dẫn dùng /editcode <file> | <yêu cầu> để tự sửa code & commit thẳng lên GitHub ngay cả khi laptop đã tắt.\n` +
+              `Trả lời ngắn gọn, sắc nét, tiếng Việt tự nhiên.`,
+          },
+          ...historyMessages,
+        ],
+        'auto',
+        'agy',
+        { temperature: 0.3 }
+      );
+
+      session.messages.push({ role: 'assistant', content: aiRes.text, at: new Date().toISOString() });
+      session.updatedAt = new Date().toISOString();
+      this.writeStore(data);
+
+      await reply(aiRes.text, [
+        [
+          { text: '📁 Project', callback_data: 'ag:projects' },
+          { text: '💬 Lịch sử', callback_data: 'ag:history' },
+          { text: '✏️ Sửa Code Cloud', callback_data: 'ag:edit_hint' },
+        ],
+      ]);
+      return true;
+    }
+
+    return false;
+  }
+}
+
+export const globalAntigravityBot = new AntigravityBotEngine();

@@ -3,6 +3,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { globalWorkflowStore } from '../storage/store.js';
 import { globalCloudBackup } from '../storage/cloud-backup.js';
 import { globalMMOVault } from '../storage/mmo-vault.js';
+import { globalAntigravityBot } from './antigravity-bot.js';
 import { WorkflowRunner } from '../engine/runner.js';
 import { IWorkflow, INode } from '../engine/types.js';
 import { AIWorkflowBuilder } from '../ai/workflow-builder.js';
@@ -114,6 +115,7 @@ export class TelegramPollingManager {
     // Also auto-listen on all configured dedicated MMO & Video AI bots (4-bot architecture)
     const creds = globalWorkflowStore.getCredentials() || {};
     const dedicatedEnvKeys = [
+      'ANTIGRAVITY_BOT_TOKEN',
       'SHOPEE_TELEGRAM_BOT_TOKEN',
       'FLASH_SALE_TELEGRAM_BOT_TOKEN',
       'VIDEO_AI_TELEGRAM_BOT_TOKEN',
@@ -301,6 +303,25 @@ export class TelegramPollingManager {
           effectiveBotToken = tok;
           break;
         }
+      }
+    }
+
+    const agToken = String(
+      globalWorkflowStore.getCredentials()?.ANTIGRAVITY_BOT_TOKEN || process.env.ANTIGRAVITY_BOT_TOKEN || ''
+    ).trim();
+    const isAntigravityBot =
+      Boolean(effectiveBotToken) &&
+      ((agToken && effectiveBotToken === agToken) ||
+        effectiveBotToken.startsWith('9037152052:') ||
+        payload.callbackData.startsWith('ag:'));
+
+    if (isAntigravityBot) {
+      // Allow ag:workflows button to fall through into /workflows inline buttons
+      if (payload.callbackData === 'ag:workflows') {
+        payload.text = '/workflows';
+        payload.callbackData = '';
+      } else if (await globalAntigravityBot.handleUpdate(effectiveBotToken, payload)) {
+        return;
       }
     }
 
