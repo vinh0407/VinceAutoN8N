@@ -1074,28 +1074,48 @@ export class TelegramPollingManager {
 
     // 4. Smart Natural-Language Link & Task Detection for Owner (Shopee / Google Sheet / TikTok / Facebook / YouTube)
     if (isOwner && raw && !raw.startsWith('/')) {
-      const shopeeMatch = raw.match(/https?:\/\/(?:vn\.)?(?:shopee\.vn|shope\.ee|s\.shopee\.vn)\/[^\s]+/i);
+      const shopeeMatches = Array.from(
+        new Set(
+          Array.from(raw.matchAll(/https?:\/\/(?:vn\.)?(?:shopee\.vn|shope\.ee|s\.shopee\.vn)\/[^\s]+/gi)).map((m) =>
+            m[0].replace(/[.,;!?)]+$/, '')
+          )
+        )
+      );
       const sheetMatch = raw.match(/https?:\/\/docs\.google\.com\/spreadsheets\/d\/([a-zA-Z0-9-_]+)/i);
       const videoMatch = raw.match(/https?:\/\/(?:www\.|m\.|vm\.|vt\.)?(?:tiktok\.com|facebook\.com|fb\.watch|youtube\.com|youtu\.be|instagram\.com)\/[^\s]+/i);
 
-      if (shopeeMatch) {
-        const shopeeUrl = shopeeMatch[0];
-        const savedLink = await globalMMOVault.addLink({
-          platform: 'shopee',
-          originalUrl: shopeeUrl,
-          note: raw.replace(shopeeUrl, '').trim() || 'Link Shopee từ Telegram',
-          chatId: String(payload.chatId || chatKey),
-        });
+      if (shopeeMatches.length > 0) {
+        const noteText = raw
+          .replace(/https?:\/\/(?:vn\.)?(?:shopee\.vn|shope\.ee|s\.shopee\.vn)\/[^\s]+/gi, '')
+          .trim();
+        const savedItems = [];
+        for (const shopeeUrl of shopeeMatches) {
+          const item = await globalMMOVault.addLink({
+            platform: 'shopee',
+            originalUrl: shopeeUrl,
+            note: noteText || 'Link Shopee từ Telegram',
+            chatId: String(payload.chatId || chatKey),
+          });
+          savedItems.push(item);
+        }
         void globalCloudBackup.push();
+
+        const summary = globalMMOVault.getRevenueSummary();
+        const syncedCount = savedItems.filter((x) => x.syncedToSheet).length;
+        const linkLines = savedItems
+          .map((item, idx) => `${idx + 1}. ${item.affiliateUrl || item.originalUrl} (${item.syncedToSheet ? '🟢 Sheet' : '💾 Kho'})`)
+          .join('\n');
+
         await reply(
-          `🛒 ĐÃ NHẬN LINK SHOPEE & TẠO LINK AFFILIATE!\n\n` +
-            `🔗 Link Affiliate kiếm hoa hồng:\n${savedLink.affiliateUrl}\n\n` +
-            `🏷️ Sub ID: ${savedLink.subId}\n` +
-            `📊 Google Sheet (01_Kho_Link_Shopee_Affiliate): ${savedLink.syncedToSheet ? '🟢 Đã tự động cập nhật!' : '💾 Đã lưu Kho nội bộ (dán Apps Script Web App URL trong mục Tài khoản để tự ghi Sheet)'}`,
+          `✅ Đã nhận ${savedItems.length} link mới` +
+            (syncedCount > 0 ? ` và lưu vào Google Sheet (01_Kho_Link_Shopee_Affiliate)` : ` và lưu vào kho`) +
+            `!\n` +
+            `📦 Kho hiện tại đang có: ${summary.shopeeLinksCount} link.\n\n` +
+            `🔗 Chi tiết vừa lưu:\n${linkLines}`,
           [
             [
-              { text: '💰 Xem /doanhthu', callback_data: 'cb:show_revenue' },
               { text: '📦 Xem Kho Link', callback_data: 'cb:show_vault' },
+              { text: '💰 Xem /doanhthu', callback_data: 'cb:show_revenue' },
             ],
           ]
         );
