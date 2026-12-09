@@ -373,7 +373,8 @@ return {
           position: [1230, 220],
           parameters: {
             pageId: '1282948524895927',
-            message: '{{ $json.aiResponse || $json.topic }}\n\n🐱 Đồ cho boss mèo đang sale mạnh tại đây: {{ $json.affiliateUrl }}',
+            linkUrl: '{{ $json.videoUrl || $json.url || "" }}',
+            message: '{{ $json.aiResponse || $json.topic }}\n\n🎬 Xem video: {{ $json.videoUrl || $json.url || "" }}\n🐱 Đồ cho boss mèo đang sale mạnh tại đây: {{ $json.affiliateUrl }}',
             autoCommentLink: '👇 Link Shopee đồ chơi / pate / cát mèo chính hãng đang giảm giá: {{ $json.affiliateUrl }}',
           },
         },
@@ -383,10 +384,10 @@ return {
           type: 'vince.telegram',
           position: [1520, 220],
           parameters: {
-            botToken: '{{ $env.VIDEO_AI_TELEGRAM_BOT_TOKEN || $env.TELEGRAM_BOT_TOKEN }}',
+            botToken: '{{ $env.SHOPEE_TELEGRAM_BOT_TOKEN || $env.VIDEO_AI_TELEGRAM_BOT_TOKEN || $env.TELEGRAM_BOT_TOKEN }}',
             chatId: '1869249751',
             message:
-              '🐱 Đã đăng bài lên Fanpage *Loài mèo gắn link* + tự bình luận gắn Link Shopee!\n🔗 {{ $json.affiliateUrl }}\n🎬 Veo 3 Studio: {{ $json.studioDirectUrl }}',
+              '✅ XÁC NHẬN ĐÃ ĐĂNG LÊN FANPAGE *Loài mèo gắn link*!\n\n📌 Post ID: {{ $json.id }}\n🔗 Xem bài đăng: https://www.facebook.com/{{ $json.id }}\n🎬 Video nguồn: {{ $json.videoUrl || $json.url }}\n🛒 Comment gắn Link Shopee Affiliate: {{ $json.affiliateUrl }}\n💬 Trạng thái Auto-Comment: {{ $json.autoComment?.id ? "Đã bình luận (" + $json.autoComment.id + ")" : "Đã đính kèm trong bài" }}',
           },
         },
       ],
