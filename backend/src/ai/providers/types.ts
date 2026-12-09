@@ -1,6 +1,6 @@
 export interface ILLMMessage {
   role: 'system' | 'user' | 'assistant';
-  content: string;
+  content: string | Array<Record<string, any>>;
 }
 
 export interface ILLMOptions {

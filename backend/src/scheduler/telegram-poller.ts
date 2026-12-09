@@ -290,6 +290,10 @@ export class TelegramPollingManager {
       replyToMessageId: msg.message_id,
       callbackQueryId: update.callback_query?.id || '',
       callbackData: update.callback_query?.data || '',
+      photoFileId: Array.isArray(msg.photo) && msg.photo.length > 0 ? msg.photo[msg.photo.length - 1].file_id : '',
+      documentFileId: msg.document?.file_id || '',
+      documentName: msg.document?.file_name || '',
+      videoFileId: msg.video?.file_id || '',
     };
 
     let effectiveBotToken = state.token && state.token !== 'webhook' ? state.token : '';

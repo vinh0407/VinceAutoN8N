@@ -25,8 +25,58 @@ export interface IAntigravitySession {
 interface IAntigravityStoreData {
   activeSessionByChat: Record<string, string>;
   activeRepoByChat: Record<string, string>;
+  activeModelByChat?: Record<string, { providerId: string; model: string }>;
   sessions: IAntigravitySession[];
 }
+
+export interface IProviderPreset {
+  id: string;
+  label: string;
+  envKey: string;
+  models: Array<{ id: string; tag: string; vision?: boolean }>;
+}
+
+const PROVIDER_CATALOG: IProviderPreset[] = [
+  {
+    id: 'openrouter',
+    label: '🏆 OpenRouter (Free Lâu Dài)',
+    envKey: 'OPENROUTER_API_KEY',
+    models: [
+      { id: 'openrouter/free', tag: '⚡ Auto Free Thông Minh' },
+      { id: 'nvidia/nemotron-3-ultra-550b-a55b:free', tag: '🧠 Siêu Thông Minh 550B & Code' },
+      { id: 'nvidia/nemotron-3.5-super-vl:free', tag: '🖼️ Xem Ảnh / PDF / Tài Liệu', vision: true },
+      { id: 'google/gemma-4-26b-a4b-it:free', tag: '🖼️ Gemma 4 Đa Phương Thức', vision: true },
+      { id: 'cohere/north-mini-code:free', tag: '💻 Chuyên Viết & Sửa Code' },
+    ],
+  },
+  {
+    id: 'cloudflare',
+    label: '⚡ Cloudflare Workers AI (<1s)',
+    envKey: 'CLOUDFLARE_AI_API_KEY',
+    models: [
+      { id: '@cf/deepseek-ai/deepseek-r1-distill-qwen-32b', tag: '🧠 DeepSeek R1 32B (Code/Logic)' },
+      { id: '@cf/meta/llama-3.2-11b-vision-instruct', tag: '🖼️ Llama 3.2 Vision (Ảnh/PDF)', vision: true },
+      { id: '@cf/meta/llama-3.1-8b-instruct-fp8-fast', tag: '⚡ Siêu Nhanh (<1 giây)' },
+    ],
+  },
+  {
+    id: 'nvidia',
+    label: '🚀 NVIDIA NIM (Đa Phương Thức)',
+    envKey: 'NVIDIA_NIM_API_KEY',
+    models: [
+      { id: 'nvidia/nemotron-3.5-super-vl-120b-a12b', tag: '🖼️ Vision 120B (Ảnh/PDF)', vision: true },
+      { id: 'moonshotai/kimi-k3.1-pro', tag: '💻 Kimi K3.1 Pro (Code Đỉnh)' },
+      { id: 'nvidia/cosmos-reason2-8b', tag: '🎬 Cosmos Reason 2 (Video AI)', vision: true },
+      { id: 'mistralai/mistral-large-4-1t-a52b', tag: '🧠 Mistral Large 4 (Siêu Mạnh)' },
+    ],
+  },
+  {
+    id: 'auto',
+    label: '🔄 Auto AGY (Tự Xoay Vòng Free)',
+    envKey: '',
+    models: [{ id: 'auto', tag: '🔄 Tự chọn Provider khỏe nhất' }],
+  },
+];
 
 const DEFAULT_REPO = process.env.GITHUB_DEFAULT_REPO || 'vinh0407/VinceAutoN8N';
 
@@ -47,11 +97,83 @@ class AntigravityBotEngine {
       return {
         activeSessionByChat: parsed.activeSessionByChat || {},
         activeRepoByChat: parsed.activeRepoByChat || {},
+        activeModelByChat: parsed.activeModelByChat || {},
         sessions: Array.isArray(parsed.sessions) ? parsed.sessions : [],
       };
     } catch {
-      return { activeSessionByChat: {}, activeRepoByChat: {}, sessions: [] };
+      return { activeSessionByChat: {}, activeRepoByChat: {}, activeModelByChat: {}, sessions: [] };
     }
+  }
+
+  private resolveSelectedLLM(chatKey: string, requireVision = false): { providerLabel: string; baseUrl?: string; apiKey?: string; model?: string; explicitProvider: string } {
+    const data = this.readStore();
+    const creds = globalWorkflowStore.getCredentials() || {};
+    const selected = data.activeModelByChat?.[chatKey] || { providerId: 'openrouter', model: 'openrouter/free' };
+
+    const openRouterKey = String(creds.OPENROUTER_API_KEY || process.env.OPENROUTER_API_KEY || '').trim();
+    const cfKey = String(creds.CLOUDFLARE_AI_API_KEY || process.env.CLOUDFLARE_AI_API_KEY || '').trim();
+    const cfAccount = String(creds.CLOUDFLARE_ACCOUNT_ID || process.env.CLOUDFLARE_ACCOUNT_ID || '').trim();
+    const nvidiaKey = String(creds.NVIDIA_NIM_API_KEY || process.env.NVIDIA_NIM_API_KEY || '').trim();
+
+    const pickProvider = (pid: string, model: string) => {
+      if (pid === 'openrouter' && openRouterKey) {
+        const m = requireVision && !model.includes('vl') && !model.includes('gemma-4') ? 'nvidia/nemotron-3.5-super-vl:free' : model;
+        return { providerLabel: `OpenRouter (${m})`, baseUrl: 'https://openrouter.ai/api/v1', apiKey: openRouterKey, model: m, explicitProvider: 'openai' };
+      }
+      if (pid === 'cloudflare' && cfKey && cfAccount) {
+        const m = requireVision && !model.includes('vision') ? '@cf/meta/llama-3.2-11b-vision-instruct' : model;
+        return { providerLabel: `Cloudflare AI (${m})`, baseUrl: `https://api.cloudflare.com/client/v4/accounts/${cfAccount}/ai/v1`, apiKey: cfKey, model: m, explicitProvider: 'openai' };
+      }
+      if (pid === 'nvidia' && nvidiaKey) {
+        const m = requireVision && !model.includes('vl') && !model.includes('cosmos') ? 'nvidia/nemotron-3.5-super-vl-120b-a12b' : model;
+        return { providerLabel: `NVIDIA NIM (${m})`, baseUrl: 'https://integrate.api.nvidia.com/v1', apiKey: nvidiaKey, model: m, explicitProvider: 'openai' };
+      }
+      return null;
+    };
+
+    return (
+      pickProvider(selected.providerId, selected.model) ||
+      pickProvider('openrouter', requireVision ? 'nvidia/nemotron-3.5-super-vl:free' : 'openrouter/free') ||
+      pickProvider('cloudflare', requireVision ? '@cf/meta/llama-3.2-11b-vision-instruct' : '@cf/deepseek-ai/deepseek-r1-distill-qwen-32b') ||
+      pickProvider('nvidia', 'nvidia/nemotron-3.5-super-vl-120b-a12b') || {
+        providerLabel: 'Auto AGY Free',
+        explicitProvider: 'agy',
+      }
+    );
+  }
+
+  private async downloadTelegramFile(botToken: string, fileId: string): Promise<{ buffer: Buffer; filePath: string } | null> {
+    try {
+      const info = await axios.get(`https://api.telegram.org/bot${botToken}/getFile`, {
+        params: { file_id: fileId },
+        timeout: 10000,
+      });
+      const fp = String(info.data?.result?.file_path || '');
+      if (!fp) return null;
+      const bin = await axios.get(`https://api.telegram.org/file/bot${botToken}/${fp}`, {
+        responseType: 'arraybuffer',
+        timeout: 20000,
+      });
+      return { buffer: Buffer.from(bin.data), filePath: fp };
+    } catch {
+      return null;
+    }
+  }
+
+  private extractReadableTextFromBuffer(buf: Buffer, fileName: string): string {
+    const lower = fileName.toLowerCase();
+    if (lower.endsWith('.pdf')) {
+      // Lightweight PDF text stream extractor (works without native binaries on Render Free)
+      const latin = buf.toString('latin1');
+      const chunks = latin.match(/\(([^()\\]{3,200})\)/g) || [];
+      const extracted = chunks
+        .map((c) => c.slice(1, -1).replace(/[^\x20-\x7E\u00C0-\u024F\u1E00-\u1EFF]/g, ' '))
+        .join(' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      return extracted.slice(0, 8000) || '(File PDF dạng ảnh scan — hãy chụp ảnh trang PDF gửi trực tiếp để Vision Model đọc chữ!)';
+    }
+    return buf.toString('utf8').slice(0, 10000);
   }
 
   private writeStore(data: IAntigravityStoreData) {
@@ -253,7 +375,17 @@ class AntigravityBotEngine {
    */
   async handleUpdate(
     botToken: string,
-    payload: { chatId: number | string; text?: string; callbackData?: string; callbackQueryId?: string; sender?: string }
+    payload: {
+      chatId: number | string;
+      text?: string;
+      callbackData?: string;
+      callbackQueryId?: string;
+      sender?: string;
+      photoFileId?: string;
+      documentFileId?: string;
+      documentName?: string;
+      videoFileId?: string;
+    }
   ): Promise<boolean> {
     const chatKey = String(payload.chatId);
     const raw = String(payload.text || '').trim();
@@ -288,30 +420,58 @@ class AntigravityBotEngine {
     const showMainMenu = async () => {
       const { data, session } = this.getOrCreateSession(chatKey);
       const repo = data.activeRepoByChat[chatKey] || session.projectRepo || DEFAULT_REPO;
+      const llm = this.resolveSelectedLLM(chatKey);
       const ghConnected = Boolean(this.getGitHubToken());
       await reply(
         `🚀 ANTIGRAVITY MOBILE — @VinceUng_bot (24/7 Cloud)\n` +
           `━━━━━━━━━━━━━━━━━━━━\n` +
+          `🤖 AI đang dùng: ${llm.providerLabel}\n` +
           `📁 Project đang chọn: ${repo}\n` +
           `💬 Phiên chat hiện tại: ${session.title} (${session.messages.length} tin)\n` +
           `☁️ Sửa code & Commit khi tắt máy: ${ghConnected ? '🟢 Đã kết nối GitHub' : '⚪ Cần thêm GITHUB_TOKEN trên Render'}\n\n` +
-          `Bạn có thể nhắn trực tiếp như đang chat trên Antigravity, hoặc bấm nút bên dưới:`,
+          `💡 Hỗ trợ: Chat Code • Gửi Ảnh (Vision) • Gửi PDF/Tài liệu • /veanh (Tạo ảnh AI) • /editcode (Commit GitHub)`,
         [
           [
+            { text: '🤖 Đổi Provider / Model', callback_data: 'ag:providers' },
             { text: '📁 Chọn Project / Repo', callback_data: 'ag:projects' },
+          ],
+          [
             { text: '💬 Lịch sử Chat', callback_data: 'ag:history' },
-          ],
-          [
             { text: '📂 Duyệt File Code', callback_data: 'ag:files:' },
-            { text: '✏️ Sửa Code & Commit', callback_data: 'ag:edit_hint' },
           ],
           [
+            { text: '✏️ Sửa Code & Commit', callback_data: 'ag:edit_hint' },
             { text: '✨ Tạo File Mới', callback_data: 'ag:create_hint' },
-            { text: '🆕 Phiên Chat Mới', callback_data: 'ag:newchat' },
           ],
-          [{ text: '⚙️ Xem Workflows VinceAuto', callback_data: 'ag:workflows' }],
+          [
+            { text: '🆕 Phiên Chat Mới', callback_data: 'ag:newchat' },
+            { text: '⚙️ Workflows VinceAuto', callback_data: 'ag:workflows' },
+          ],
         ]
       );
+    };
+
+    const showProvidersMenu = async () => {
+      const llm = this.resolveSelectedLLM(chatKey);
+      const buttons = PROVIDER_CATALOG.map((p) => [{ text: p.label, callback_data: `ag:prov:${p.id}` }]);
+      buttons.push([{ text: '⬅️ Menu chính', callback_data: 'ag:menu' }]);
+      await reply(
+        `🤖 CHỌN AI PROVIDER (Đang dùng: ${llm.providerLabel})\nChọn nhà cung cấp để xem danh sách Model (Code / Ảnh / PDF / Video):`,
+        buttons
+      );
+    };
+
+    const showModelsForProvider = async (providerId: string) => {
+      const preset = PROVIDER_CATALOG.find((p) => p.id === providerId);
+      if (!preset) return showProvidersMenu();
+      const buttons = preset.models.map((m, idx) => [
+        { text: `${m.tag}`, callback_data: `ag:setm:${providerId}:${idx}` },
+      ]);
+      buttons.push([
+        { text: '⬅️ Đổi Provider', callback_data: 'ag:providers' },
+        { text: '🏠 Menu chính', callback_data: 'ag:menu' },
+      ]);
+      await reply(`🎯 MODELS CỦA ${preset.label}:\nBấm chọn model bạn muốn dùng ngay:`, buttons);
     };
 
     const showProjectsMenu = async () => {
@@ -451,6 +611,32 @@ class AntigravityBotEngine {
         await showMainMenu();
         return true;
       }
+      if (action === 'providers') {
+        await answerCb('Đang mở danh sách Provider...');
+        await showProvidersMenu();
+        return true;
+      }
+      if (action === 'prov') {
+        await answerCb();
+        await showModelsForProvider(val);
+        return true;
+      }
+      if (action === 'setm') {
+        const [pid, idxStr] = val.split(':');
+        const preset = PROVIDER_CATALOG.find((p) => p.id === pid);
+        const chosen = preset?.models[Number(idxStr)];
+        if (preset && chosen) {
+          const data = this.readStore();
+          data.activeModelByChat = data.activeModelByChat || {};
+          data.activeModelByChat[chatKey] = { providerId: preset.id, model: chosen.id };
+          this.writeStore(data);
+          await answerCb(`Đã chuyển sang ${chosen.id}`);
+          await reply(`✅ Đã chuyển AI sang:\n• Provider: ${preset.label}\n• Model: ${chosen.id}\n• Năng lực: ${chosen.tag}`, [
+            [{ text: '🤖 Đổi Model khác', callback_data: 'ag:providers' }, { text: '🏠 Menu chính', callback_data: 'ag:menu' }],
+          ]);
+        }
+        return true;
+      }
       if (action === 'projects') {
         await answerCb('Đang tải danh sách Project...');
         await showProjectsMenu();
@@ -566,6 +752,52 @@ class AntigravityBotEngine {
         await showMainMenu();
         return true;
       }
+      if (cmd === 'model' || cmd === 'provider' || cmd === 'providers') {
+        await showProvidersMenu();
+        return true;
+      }
+      if (cmd === 'veanh' || cmd === 'image' || cmd === 'anh') {
+        if (!arg) {
+          await reply('🎨 Cách dùng: `/veanh Chú mèo phi hành gia trên sao Hỏa phong cách 4K điện ảnh`');
+          return true;
+        }
+        await reply('🎨 Đang vẽ ảnh AI miễn phí (Cloudflare Flux / Pollinations)...');
+        const creds = globalWorkflowStore.getCredentials() || {};
+        const cfKey = String(creds.CLOUDFLARE_AI_API_KEY || process.env.CLOUDFLARE_AI_API_KEY || '').trim();
+        const cfAccount = String(creds.CLOUDFLARE_ACCOUNT_ID || process.env.CLOUDFLARE_ACCOUNT_ID || '').trim();
+        let sent = false;
+        if (cfKey && cfAccount) {
+          try {
+            const imgRes = await axios.post(
+              `https://api.cloudflare.com/client/v4/accounts/${cfAccount}/ai/run/@cf/black-forest-labs/flux-1-schnell`,
+              { prompt: arg },
+              { headers: { Authorization: `Bearer ${cfKey}` }, timeout: 30000 }
+            );
+            const b64 = imgRes.data?.result?.image;
+            if (b64) {
+              const form = new FormData();
+              form.append('chat_id', String(payload.chatId));
+              form.append('caption', `🎨 Ảnh AI (Cloudflare Flux 1 Schnell): ${arg}`);
+              form.append('photo', new Blob([Buffer.from(b64, 'base64')], { type: 'image/jpeg' }), 'ai_image.jpg');
+              await axios.post(`https://api.telegram.org/bot${botToken}/sendPhoto`, form, { timeout: 25000 });
+              sent = true;
+            }
+          } catch {
+            // fallback to URL
+          }
+        }
+        if (!sent) {
+          const fallbackUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(arg)}?width=1024&height=1024&nologo=true`;
+          await axios
+            .post(`https://api.telegram.org/bot${botToken}/sendPhoto`, {
+              chat_id: payload.chatId,
+              photo: fallbackUrl,
+              caption: `🎨 Ảnh AI: ${arg}`,
+            })
+            .catch(async () => reply(`🎨 Link ảnh AI của bạn:\n${fallbackUrl}`));
+        }
+        return true;
+      }
       if (cmd === 'projects' || cmd === 'duan') {
         await showProjectsMenu();
         return true;
@@ -610,9 +842,73 @@ class AntigravityBotEngine {
       return false;
     }
 
+    // 3b. Multimodal Photo (Vision Analysis / OCR / Code-from-Screenshot)
+    if (payload.photoFileId) {
+      const llm = this.resolveSelectedLLM(chatKey, true);
+      await reply(`🖼️ Đang phân tích ảnh bằng ${llm.providerLabel}...`);
+      const file = await this.downloadTelegramFile(botToken, payload.photoFileId);
+      if (!file) {
+        await reply('❌ Không tải được ảnh từ Telegram.');
+        return true;
+      }
+      const dataUrl = `data:image/jpeg;base64,${file.buffer.toString('base64')}`;
+      const promptText = raw || 'Hãy phân tích chi tiết ảnh này (đọc chữ, lỗi code, giao diện hoặc gợi ý chỉnh sửa) bằng tiếng Việt.';
+      const aiRes = await globalAIRouter.routeAndExecute(
+        [
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: promptText },
+              { type: 'image_url', image_url: { url: dataUrl } },
+            ],
+          },
+        ],
+        'auto',
+        llm.explicitProvider,
+        { baseUrl: llm.baseUrl, apiKey: llm.apiKey, model: llm.model, temperature: 0.25 }
+      );
+      await reply(`🖼️ [${llm.providerLabel}]\n\n${aiRes.text}`, [
+        [{ text: '🤖 Đổi Model', callback_data: 'ag:providers' }, { text: '🏠 Menu chính', callback_data: 'ag:menu' }],
+      ]);
+      return true;
+    }
+
+    // 3c. Document / PDF / Code File Reader
+    if (payload.documentFileId) {
+      const fileName = payload.documentName || 'document.txt';
+      const llm = this.resolveSelectedLLM(chatKey, false);
+      await reply(`📄 Đang đọc & phân tích tài liệu "${fileName}" bằng ${llm.providerLabel}...`);
+      const file = await this.downloadTelegramFile(botToken, payload.documentFileId);
+      if (!file) {
+        await reply('❌ Không tải được file từ Telegram.');
+        return true;
+      }
+      const extracted = this.extractReadableTextFromBuffer(file.buffer, fileName);
+      const aiRes = await globalAIRouter.routeAndExecute(
+        [
+          {
+            role: 'system',
+            content: 'Bạn là Antigravity AI phân tích tài liệu, PDF và mã nguồn cực sắc nét bằng tiếng Việt.',
+          },
+          {
+            role: 'user',
+            content: `File: ${fileName}\nYêu cầu của người dùng: ${raw || 'Tóm tắt chi tiết nội dung chính và đề xuất hành động/chỉnh sửa.'}\n\nNội dung trích xuất:\n${extracted}`,
+          },
+        ],
+        'auto',
+        llm.explicitProvider,
+        { baseUrl: llm.baseUrl, apiKey: llm.apiKey, model: llm.model, temperature: 0.25 }
+      );
+      await reply(`📄 [${fileName} • ${llm.providerLabel}]\n\n${aiRes.text}`, [
+        [{ text: '🤖 Đổi Model', callback_data: 'ag:providers' }, { text: '🏠 Menu chính', callback_data: 'ag:menu' }],
+      ]);
+      return true;
+    }
+
     // 4. Free-form Antigravity AI Chat (with persistent session history & active project context)
     if (raw) {
       const { data, session } = this.getOrCreateSession(chatKey);
+      const llm = this.resolveSelectedLLM(chatKey, false);
       const now = new Date().toISOString();
       if (session.messages.length === 0) {
         session.title = raw.slice(0, 42);
@@ -631,14 +927,14 @@ class AntigravityBotEngine {
             content:
               `Bạn là Antigravity AI Agent chạy 24/7 trên Telegram (@VinceUng_bot) cho chủ sở hữu Vinh Ưng.\n` +
               `Project đang chọn: ${session.projectRepo}.\n` +
-              `Bạn có đầy đủ năng lực: viết code, review kiến trúc, sửa bug, thiết kế workflow VinceAuto, và hướng dẫn dùng /editcode <file> | <yêu cầu> để tự sửa code & commit thẳng lên GitHub ngay cả khi laptop đã tắt.\n` +
+              `Bạn có đầy đủ năng lực: viết code, review kiến trúc, sửa bug, phân tích ảnh/PDF, thiết kế workflow VinceAuto, và dùng /editcode <file> | <yêu cầu> để tự sửa code & commit thẳng lên GitHub ngay cả khi laptop đã tắt.\n` +
               `Trả lời ngắn gọn, sắc nét, tiếng Việt tự nhiên.`,
           },
           ...historyMessages,
         ],
         'auto',
-        'agy',
-        { temperature: 0.3 }
+        llm.explicitProvider,
+        { baseUrl: llm.baseUrl, apiKey: llm.apiKey, model: llm.model, temperature: 0.3 }
       );
 
       session.messages.push({ role: 'assistant', content: aiRes.text, at: new Date().toISOString() });
@@ -647,9 +943,9 @@ class AntigravityBotEngine {
 
       await reply(aiRes.text, [
         [
+          { text: '🤖 Model', callback_data: 'ag:providers' },
           { text: '📁 Project', callback_data: 'ag:projects' },
           { text: '💬 Lịch sử', callback_data: 'ag:history' },
-          { text: '✏️ Sửa Code Cloud', callback_data: 'ag:edit_hint' },
         ],
       ]);
       return true;

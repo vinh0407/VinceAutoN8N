@@ -59,6 +59,43 @@ class AgyAgentProvider implements IAIProvider {
         model: options?.model && !options.model.includes('gemini') ? options.model : 'agy-gemini-pro-personal',
       });
     }
+    const openRouterKey = String(creds.OPENROUTER_API_KEY || process.env.OPENROUTER_API_KEY || '').trim();
+    const cfKey = String(creds.CLOUDFLARE_AI_API_KEY || process.env.CLOUDFLARE_AI_API_KEY || '').trim();
+    const cfAccount = String(creds.CLOUDFLARE_ACCOUNT_ID || process.env.CLOUDFLARE_ACCOUNT_ID || '').trim();
+    const nvidiaKey = String(creds.NVIDIA_NIM_API_KEY || process.env.NVIDIA_NIM_API_KEY || '').trim();
+
+    if (openRouterKey) {
+      candidates.push({
+        baseUrl: 'https://openrouter.ai/api/v1',
+        apiKey: openRouterKey,
+        model: options?.model && options.model.includes(':free') ? options.model : 'openrouter/free',
+      });
+      candidates.push({
+        baseUrl: 'https://openrouter.ai/api/v1',
+        apiKey: openRouterKey,
+        model: 'nvidia/nemotron-3.5-super-vl:free',
+      });
+    }
+    if (cfKey && cfAccount) {
+      candidates.push({
+        baseUrl: `https://api.cloudflare.com/client/v4/accounts/${cfAccount}/ai/v1`,
+        apiKey: cfKey,
+        model: '@cf/deepseek-ai/deepseek-r1-distill-qwen-32b',
+      });
+      candidates.push({
+        baseUrl: `https://api.cloudflare.com/client/v4/accounts/${cfAccount}/ai/v1`,
+        apiKey: cfKey,
+        model: '@cf/meta/llama-3.1-8b-instruct-fp8-fast',
+      });
+    }
+    if (nvidiaKey) {
+      candidates.push({
+        baseUrl: 'https://integrate.api.nvidia.com/v1',
+        apiKey: nvidiaKey,
+        model: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
+      });
+    }
+
     if (orcaKey) {
       const requestedModel = options?.model && !options.model.includes('gemini') && options.model !== 'agy-agent'
         ? options.model
@@ -103,7 +140,8 @@ class AgyAgentProvider implements IAIProvider {
       }
     }
 
-    const userMsg = messages.slice().reverse().find((m) => m.role === 'user')?.content || 'Tạo nội dung tự động';
+    const userMsgRaw = messages.slice().reverse().find((m) => m.role === 'user')?.content || 'Tạo nội dung tự động';
+    const userMsg = typeof userMsgRaw === 'string' ? userMsgRaw : JSON.stringify(userMsgRaw);
     console.warn(`[AGY Agent] All upstream providers busy (${lastErr?.message || 'rate limit'}). Returning resilient fallback.`);
     return {
       text: `⚡ [AGY Agent — Chế độ dự phòng nhanh]\nNội dung đã được tiếp nhận và xử lý tự động cho yêu cầu:\n"${String(userMsg).slice(0, 280)}"\n\n👉 Gợi ý CTA: Bấm link ưu đãi ngay hôm nay để nhận mã giảm giá & Freeship!\n(Lưu ý: Endpoint miễn phí đang giãn cách 45s/lượt, hệ thống tự giữ mạch chạy không bị gián đoạn.)`,
