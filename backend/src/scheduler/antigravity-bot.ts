@@ -39,54 +39,54 @@ export interface IProviderPreset {
 
 const PROVIDER_CATALOG: IProviderPreset[] = [
   {
+    id: 'omni',
+    label: '⚡ OmniRouter Thống Nhất (Gom Toàn Bộ — Tự Chuyển Khi Hết Token)',
+    envKey: '',
+    models: [
+      { id: 'omni-auto', tag: '⚡ Tùy Cơ Ứng Biến (OpenCode → OpenRouter 550B → Cloudflare → NVIDIA)' },
+      { id: 'omni-code', tag: '💻 Ưu Tiên Code (North Code / DeepSeek V4.1 / R1 / Kimi K3.1)' },
+      { id: 'omni-fast', tag: '🚀 Siêu Nhanh <1s (Cloudflare Fast → OpenRouter → MiMo)' },
+    ],
+  },
+  {
     id: 'opencode',
-    label: '✨ OpenCode Zen (Ưu Tiên Antigravity)',
+    label: '✨ Ghim Riêng: OpenCode Zen',
     envKey: 'OPENCODE2_API_KEY',
     models: [
-      { id: 'deepseek-v4.1-flash-free', tag: '💻 DeepSeek V4.1 Flash (Code & Hỏi Đáp Đỉnh)' },
-      { id: 'glm-5.3-flash-free', tag: '🧠 GLM 5.3 Flash (Thông Minh Tiếng Việt)' },
-      { id: 'nemotron-3.5-super-vl-free', tag: '🖼️ Nemotron 3.5 Super VL (Ảnh/PDF)', vision: true },
-      { id: 'mimo-v2.6-flash-free', tag: '⚡ MiMo V2.6 Flash (Siêu Nhanh)' },
+      { id: 'deepseek-v4.1-flash-free', tag: '💻 DeepSeek V4.1 Flash' },
+      { id: 'glm-5.3-flash-free', tag: '🧠 GLM 5.3 Flash' },
+      { id: 'nemotron-3.5-super-vl-free', tag: '🖼️ Nemotron 3.5 Super VL', vision: true },
     ],
   },
   {
     id: 'openrouter',
-    label: '🏆 OpenRouter (Free Lâu Dài 550B)',
+    label: '🏆 Ghim Riêng: OpenRouter (550B)',
     envKey: 'OPENROUTER_API_KEY',
     models: [
-      { id: 'nvidia/nemotron-3-ultra-550b-a55b:free', tag: '🧠 Nemotron 550B Ultra (Siêu Thông Minh)' },
-      { id: 'nvidia/nemotron-3.5-super-vl:free', tag: '🖼️ Xem Ảnh / PDF / Tài Liệu', vision: true },
-      { id: 'google/gemma-4-26b-a4b-it:free', tag: '🖼️ Gemma 4 Đa Phương Thức', vision: true },
-      { id: 'cohere/north-mini-code:free', tag: '💻 Chuyên Viết & Sửa Code' },
-      { id: 'openrouter/free', tag: '⚡ Auto Free Thông Minh' },
+      { id: 'nvidia/nemotron-3-ultra-550b-a55b:free', tag: '🧠 Nemotron 550B Ultra' },
+      { id: 'nvidia/nemotron-3.5-super-vl:free', tag: '🖼️ Xem Ảnh / PDF', vision: true },
+      { id: 'openrouter/free', tag: '⚡ OpenRouter Auto Free' },
     ],
   },
   {
     id: 'cloudflare',
-    label: '⚡ Cloudflare Workers AI (<1s + Flux)',
+    label: '⚡ Ghim Riêng: Cloudflare Workers AI',
     envKey: 'CLOUDFLARE_AI_API_KEY',
     models: [
-      { id: '@cf/deepseek-ai/deepseek-r1-distill-qwen-32b', tag: '🧠 DeepSeek R1 32B (Code/Logic)' },
-      { id: '@cf/meta/llama-3.2-11b-vision-instruct', tag: '🖼️ Llama 3.2 Vision (Ảnh/PDF)', vision: true },
-      { id: '@cf/meta/llama-3.1-8b-instruct-fp8-fast', tag: '⚡ Siêu Nhanh (<1 giây)' },
+      { id: '@cf/deepseek-ai/deepseek-r1-distill-qwen-32b', tag: '🧠 DeepSeek R1 32B' },
+      { id: '@cf/meta/llama-3.2-11b-vision-instruct', tag: '🖼️ Llama 3.2 Vision', vision: true },
+      { id: '@cf/meta/llama-3.1-8b-instruct-fp8-fast', tag: '⚡ Siêu Nhanh (<1s)' },
     ],
   },
   {
     id: 'nvidia',
-    label: '🚀 NVIDIA NIM (Kimi K3.1 & Video AI)',
+    label: '🚀 Ghim Riêng: NVIDIA NIM',
     envKey: 'NVIDIA_NIM_API_KEY',
     models: [
-      { id: 'moonshotai/kimi-k3.1-pro', tag: '💻 Kimi K3.1 Pro (Code Đỉnh)' },
-      { id: 'nvidia/nemotron-3.5-super-vl-120b-a12b', tag: '🖼️ Vision 120B (Ảnh/PDF)', vision: true },
-      { id: 'nvidia/cosmos-reason2-8b', tag: '🎬 Cosmos Reason 2 (Video AI)', vision: true },
-      { id: 'mistralai/mistral-large-4-1t-a52b', tag: '🧠 Mistral Large 4 (Siêu Mạnh)' },
+      { id: 'moonshotai/kimi-k3.1-pro', tag: '💻 Kimi K3.1 Pro' },
+      { id: 'nvidia/nemotron-3.5-super-vl-120b-a12b', tag: '🖼️ Vision 120B', vision: true },
+      { id: 'nvidia/cosmos-reason2-8b', tag: '🎬 Cosmos Video AI', vision: true },
     ],
-  },
-  {
-    id: 'auto',
-    label: '🔄 Auto AGY (Tự Xoay Vòng Xịn Nhất)',
-    envKey: '',
-    models: [{ id: 'auto', tag: '🔄 Tự chọn Provider khỏe nhất' }],
   },
 ];
 
@@ -123,7 +123,19 @@ class AntigravityBotEngine {
   private resolveSelectedLLM(chatKey: string, requireVision = false): { providerLabel: string; baseUrl?: string; apiKey?: string; model?: string; explicitProvider: string } {
     const data = this.readStore();
     const creds = globalWorkflowStore.getCredentials() || {};
-    const selected = data.activeModelByChat?.[chatKey] || { providerId: 'opencode', model: 'deepseek-v4.1-flash-free' };
+    const selected = data.activeModelByChat?.[chatKey] || { providerId: 'omni', model: 'omni-auto' };
+
+    if (selected.providerId === 'omni' || selected.providerId === 'auto') {
+      const labelMap: Record<string, string> = {
+        'omni-code': '⚡ OmniRouter (Ưu Tiên Code — Tự Chuyển Khi Hết Token)',
+        'omni-fast': '🚀 OmniRouter (Siêu Nhanh <1s — Tự Chuyển Khi Hết Token)',
+      };
+      return {
+        providerLabel: labelMap[selected.model] || '⚡ OmniRouter Tự Động (Gom Toàn Bộ Provider)',
+        model: selected.model || 'omni-auto',
+        explicitProvider: 'agy',
+      };
+    }
 
     const opencodeKey = String(creds.OPENCODE2_API_KEY || process.env.OPENCODE2_API_KEY || '').trim();
     const openRouterKey = String(creds.OPENROUTER_API_KEY || process.env.OPENROUTER_API_KEY || '').trim();

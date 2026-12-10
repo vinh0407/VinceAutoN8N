@@ -14,9 +14,28 @@ export type RouteStrategy = 'auto' | 'best_cost' | 'fastest' | 'highest_reasonin
 class AgyAgentProvider implements IAIProvider {
   name: 'agy' = 'agy';
   private openAi: OpenAIProvider;
+  private cooldownUntil = new Map<string, { until: number; reason: string }>();
+  private lastUsedLabel = 'OmniRouter Auto';
 
   constructor(openAi: OpenAIProvider) {
     this.openAi = openAi;
+  }
+
+  getPoolStatus(): { lastUsed: string; cooledDown: Array<{ key: string; minutesLeft: number; reason: string }> } {
+    const now = Date.now();
+    const cooledDown: Array<{ key: string; minutesLeft: number; reason: string }> = [];
+    for (const [k, v] of this.cooldownUntil.entries()) {
+      if (v.until > now) {
+        cooledDown.push({ key: k, minutesLeft: Math.ceil((v.until - now) / 60000), reason: v.reason });
+      } else {
+        this.cooldownUntil.delete(k);
+      }
+    }
+    return { lastUsed: this.lastUsedLabel, cooledDown };
+  }
+
+  resetCooldowns() {
+    this.cooldownUntil.clear();
   }
 
   async generate(prompt: string, options?: ILLMOptions): Promise<ILLMResponse> {
@@ -25,106 +44,106 @@ class AgyAgentProvider implements IAIProvider {
 
   async chat(messages: ILLMMessage[], options?: ILLMOptions): Promise<ILLMResponse> {
     const creds = globalWorkflowStore.getCredentials() || {};
-    const agyUrl = String(options?.baseUrl || creds.AGY_BASE_URL || process.env.AGY_BASE_URL || '').trim();
-    const agyKey = String(options?.apiKey || creds.AGY_API_KEY || process.env.AGY_API_KEY || '').trim();
-    // Auto-detect local AGY Gemini Pro Personal Bridge (http://127.0.0.1:8787/v1) when running locally
-    const isLocalHost = !process.env.RENDER && !process.env.VERCEL;
-    const effectiveAgyUrl = agyUrl || (isLocalHost ? 'http://127.0.0.1:8787/v1' : '');
-    let orcaKey = String(creds.ORCAROUTER_API_KEY || process.env.ORCAROUTER_API_KEY || '').trim();
-    if (!orcaKey) {
-      for (const wf of globalWorkflowStore.getWorkflows()) {
-        for (const n of wf.nodes || []) {
-          const k = String(n.parameters?.apiKey || '').trim();
-          if (k.startsWith('sk-orca-')) {
-            orcaKey = k;
-            break;
-          }
-          const fbs = Array.isArray(n.parameters?.fallbackProviders) ? n.parameters.fallbackProviders : [];
-          const foundFb = fbs.find((f: any) => String(f?.apiKey || '').trim().startsWith('sk-orca-'));
-          if (foundFb?.apiKey) {
-            orcaKey = String(foundFb.apiKey).trim();
-            break;
-          }
-        }
-        if (orcaKey) break;
-      }
-    }
-    const orcaUrl = String(creds.ORCAROUTER_BASE_URL || process.env.ORCAROUTER_BASE_URL || 'https://api.orcarouter.ai/v1').trim();
+    const isVision = messages.some(
+      (m) => Array.isArray(m.content) && m.content.some((part: any) => part?.type === 'image_url')
+    );
+    const modeHint = String(options?.model || '').toLowerCase();
+    const preferFast = modeHint === 'omni-fast';
+    const preferCode = modeHint === 'omni-code';
 
-    const candidates: Array<{ baseUrl: string; apiKey: string; model: string }> = [];
-    if (effectiveAgyUrl) {
-      candidates.push({
-        baseUrl: effectiveAgyUrl,
-        apiKey: agyKey || 'agy-local',
-        model: options?.model && !options.model.includes('gemini') ? options.model : 'agy-gemini-pro-personal',
-      });
-    }
     const openRouterKey = String(creds.OPENROUTER_API_KEY || process.env.OPENROUTER_API_KEY || '').trim();
     const cfKey = String(creds.CLOUDFLARE_AI_API_KEY || process.env.CLOUDFLARE_AI_API_KEY || '').trim();
     const cfAccount = String(creds.CLOUDFLARE_ACCOUNT_ID || process.env.CLOUDFLARE_ACCOUNT_ID || '').trim();
     const nvidiaKey = String(creds.NVIDIA_NIM_API_KEY || process.env.NVIDIA_NIM_API_KEY || '').trim();
-
-    if (openRouterKey) {
-      candidates.push({
-        baseUrl: 'https://openrouter.ai/api/v1',
-        apiKey: openRouterKey,
-        model: options?.model && options.model.includes(':free') ? options.model : 'openrouter/free',
-      });
-      candidates.push({
-        baseUrl: 'https://openrouter.ai/api/v1',
-        apiKey: openRouterKey,
-        model: 'nvidia/nemotron-3.5-super-vl:free',
-      });
-    }
-    if (cfKey && cfAccount) {
-      candidates.push({
-        baseUrl: `https://api.cloudflare.com/client/v4/accounts/${cfAccount}/ai/v1`,
-        apiKey: cfKey,
-        model: '@cf/deepseek-ai/deepseek-r1-distill-qwen-32b',
-      });
-      candidates.push({
-        baseUrl: `https://api.cloudflare.com/client/v4/accounts/${cfAccount}/ai/v1`,
-        apiKey: cfKey,
-        model: '@cf/meta/llama-3.1-8b-instruct-fp8-fast',
-      });
-    }
-    if (nvidiaKey) {
-      candidates.push({
-        baseUrl: 'https://integrate.api.nvidia.com/v1',
-        apiKey: nvidiaKey,
-        model: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
-      });
-    }
-
-    if (orcaKey) {
-      const requestedModel = options?.model && !options.model.includes('gemini') && options.model !== 'agy-agent'
-        ? options.model
-        : 'orcarouter/free';
-      candidates.push({ baseUrl: orcaUrl, apiKey: orcaKey, model: requestedModel });
-      if (requestedModel !== 'z-ai/glm-5.3-flash-free') {
-        candidates.push({ baseUrl: orcaUrl, apiKey: orcaKey, model: 'z-ai/glm-5.3-flash-free' });
-      }
-      if (requestedModel !== 'deepseek/deepseek-v4.1-flash-free') {
-        candidates.push({ baseUrl: orcaUrl, apiKey: orcaKey, model: 'deepseek/deepseek-v4.1-flash-free' });
-      }
-    }
     const opencodeKey = String(creds.OPENCODE2_API_KEY || process.env.OPENCODE2_API_KEY || '').trim();
-    if (opencodeKey) {
+    const orcaKey = String(creds.ORCAROUTER_API_KEY || process.env.ORCAROUTER_API_KEY || '').trim();
+    const agyUrl = String(options?.baseUrl || creds.AGY_BASE_URL || process.env.AGY_BASE_URL || '').trim();
+    const agyKey = String(options?.apiKey || creds.AGY_API_KEY || process.env.AGY_API_KEY || '').trim();
+
+    type Candidate = { label: string; baseUrl: string; apiKey: string; model: string };
+    const candidates: Candidate[] = [];
+
+    if (agyUrl && agyKey && !agyUrl.includes('127.0.0.1')) {
       candidates.push({
-        baseUrl: String(creds.OPENCODE2_BASE_URL || 'https://opencode.ai/zen/v1'),
-        apiKey: opencodeKey,
-        model: 'crouton-alpha-free',
+        label: 'Custom AGY',
+        baseUrl: agyUrl,
+        apiKey: agyKey,
+        model: options?.model && !options.model.startsWith('omni-') ? options.model : 'auto',
       });
     }
-    // Zero-key, geo-unrestricted public OpenAI-compatible rescue so Telegram Bot NEVER crashes on Render EU/SG IP
+
+    if (isVision) {
+      // Unified Vision Failover Pool (Ảnh / PDF / Screenshot OCR)
+      if (openRouterKey) {
+        candidates.push({ label: 'OpenRouter Vision', baseUrl: 'https://openrouter.ai/api/v1', apiKey: openRouterKey, model: 'nvidia/nemotron-3.5-super-vl:free' });
+        candidates.push({ label: 'OpenRouter Gemma4', baseUrl: 'https://openrouter.ai/api/v1', apiKey: openRouterKey, model: 'google/gemma-4-26b-a4b-it:free' });
+      }
+      if (opencodeKey) {
+        candidates.push({ label: 'OpenCode Vision', baseUrl: 'https://opencode.ai/zen/v1', apiKey: opencodeKey, model: 'nemotron-3.5-super-vl-free' });
+      }
+      if (cfKey && cfAccount) {
+        candidates.push({ label: 'Cloudflare Vision', baseUrl: `https://api.cloudflare.com/client/v4/accounts/${cfAccount}/ai/v1`, apiKey: cfKey, model: '@cf/meta/llama-3.2-11b-vision-instruct' });
+      }
+      if (nvidiaKey) {
+        candidates.push({ label: 'NVIDIA Vision 120B', baseUrl: 'https://integrate.api.nvidia.com/v1', apiKey: nvidiaKey, model: 'nvidia/nemotron-3.5-super-vl-120b-a12b' });
+      }
+    } else if (preferFast) {
+      // Fast Pool (<1s Cloudflare first, then OpenRouter/OpenCode)
+      if (cfKey && cfAccount) {
+        candidates.push({ label: 'Cloudflare Fast', baseUrl: `https://api.cloudflare.com/client/v4/accounts/${cfAccount}/ai/v1`, apiKey: cfKey, model: '@cf/meta/llama-3.1-8b-instruct-fp8-fast' });
+      }
+      if (openRouterKey) {
+        candidates.push({ label: 'OpenRouter Free', baseUrl: 'https://openrouter.ai/api/v1', apiKey: openRouterKey, model: 'openrouter/free' });
+      }
+      if (opencodeKey) {
+        candidates.push({ label: 'OpenCode MiMo', baseUrl: 'https://opencode.ai/zen/v1', apiKey: opencodeKey, model: 'mimo-v2.6-flash-free' });
+      }
+    } else {
+      // Unified Flagship Smart & Code Failover Pool (OmniRouter style!)
+      if (opencodeKey) {
+        candidates.push({ label: 'OpenCode DeepSeek V4.1', baseUrl: 'https://opencode.ai/zen/v1', apiKey: opencodeKey, model: 'deepseek-v4.1-flash-free' });
+        candidates.push({ label: 'OpenCode GLM 5.3', baseUrl: 'https://opencode.ai/zen/v1', apiKey: opencodeKey, model: 'glm-5.3-flash-free' });
+      }
+      if (openRouterKey) {
+        if (preferCode) {
+          candidates.push({ label: 'OpenRouter North Code', baseUrl: 'https://openrouter.ai/api/v1', apiKey: openRouterKey, model: 'cohere/north-mini-code:free' });
+        }
+        candidates.push({ label: 'OpenRouter 550B Ultra', baseUrl: 'https://openrouter.ai/api/v1', apiKey: openRouterKey, model: 'nvidia/nemotron-3-ultra-550b-a55b:free' });
+        candidates.push({ label: 'OpenRouter Auto Free', baseUrl: 'https://openrouter.ai/api/v1', apiKey: openRouterKey, model: 'openrouter/free' });
+      }
+      if (cfKey && cfAccount) {
+        candidates.push({ label: 'Cloudflare DeepSeek R1', baseUrl: `https://api.cloudflare.com/client/v4/accounts/${cfAccount}/ai/v1`, apiKey: cfKey, model: '@cf/deepseek-ai/deepseek-r1-distill-qwen-32b' });
+        candidates.push({ label: 'Cloudflare Llama 3.1', baseUrl: `https://api.cloudflare.com/client/v4/accounts/${cfAccount}/ai/v1`, apiKey: cfKey, model: '@cf/meta/llama-3.1-8b-instruct-fp8-fast' });
+      }
+      if (nvidiaKey) {
+        candidates.push({ label: 'NVIDIA Kimi K3.1 Pro', baseUrl: 'https://integrate.api.nvidia.com/v1', apiKey: nvidiaKey, model: 'moonshotai/kimi-k3.1-pro' });
+        candidates.push({ label: 'NVIDIA Mistral Large 4', baseUrl: 'https://integrate.api.nvidia.com/v1', apiKey: nvidiaKey, model: 'mistralai/mistral-large-4-1t-a52b' });
+      }
+      if (orcaKey) {
+        candidates.push({ label: 'OrcaRouter GLM 5.3', baseUrl: 'https://api.orcarouter.ai/v1', apiKey: orcaKey, model: 'z-ai/glm-5.3-flash-free' });
+      }
+    }
+
+    // Final zero-key safety net
     candidates.push({
+      label: 'Pollinations Free',
       baseUrl: 'https://text.pollinations.ai/openai',
       apiKey: 'free-public-agy',
       model: 'openai',
     });
 
+    const now = Date.now();
     let lastErr: any = null;
-    for (const c of candidates) {
+
+    // Pass 1: try all non-cooled-down candidates; Pass 2: if all were cooled down, retry anyway
+    const activeCandidates = candidates.filter((c) => {
+      const cd = this.cooldownUntil.get(`${c.label}:${c.model}`);
+      return !cd || cd.until <= now;
+    });
+    const ordered = activeCandidates.length > 0 ? activeCandidates : candidates;
+
+    for (const c of ordered) {
+      const key = `${c.label}:${c.model}`;
       try {
         const res = await this.openAi.chat(messages, {
           ...options,
@@ -133,10 +152,21 @@ class AgyAgentProvider implements IAIProvider {
           model: c.model,
         });
         if (res?.text && !res.text.includes('chưa được cung cấp')) {
-          return { ...res, provider: 'agy' };
+          this.cooldownUntil.delete(key);
+          this.lastUsedLabel = `${c.label} (${c.model})`;
+          return { ...res, model: `${c.label} • ${c.model}`, provider: 'agy' };
         }
-      } catch (err) {
+      } catch (err: any) {
         lastErr = err;
+        const msg = String(err?.message || '');
+        const isQuotaOrAuth = /401|402|quota|exhausted|insufficient|unauthorized/i.test(msg);
+        const isRateLimit = /429|rate|too many|limit reached/i.test(msg);
+        const cooldownMs = isQuotaOrAuth ? 30 * 60 * 1000 : isRateLimit ? 5 * 60 * 1000 : 2 * 60 * 1000;
+        this.cooldownUntil.set(key, {
+          until: Date.now() + cooldownMs,
+          reason: isQuotaOrAuth ? 'Hết hạn mức/Auth' : isRateLimit ? 'Rate limit 429' : 'Timeout/Lỗi mạng',
+        });
+        console.warn(`[OmniRouter] ${key} failed (${msg.slice(0, 80)}). Cooldown ${cooldownMs / 60000}m -> failover to next...`);
       }
     }
 
