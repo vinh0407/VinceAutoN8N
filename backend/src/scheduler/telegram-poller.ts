@@ -317,6 +317,7 @@ export class TelegramPollingManager {
       Boolean(effectiveBotToken) &&
       ((agToken && effectiveBotToken === agToken) ||
         effectiveBotToken.startsWith('9037152052:') ||
+        effectiveBotToken.startsWith('9058410602:') ||
         payload.callbackData.startsWith('ag:'));
 
     if (isAntigravityBot) {

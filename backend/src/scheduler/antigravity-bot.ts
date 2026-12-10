@@ -79,6 +79,9 @@ const PROVIDER_CATALOG: IProviderPreset[] = [
 ];
 
 const DEFAULT_REPO = process.env.GITHUB_DEFAULT_REPO || 'vinh0407/VinceAutoN8N';
+const ANTIGRAVITY_REMOTE_URL =
+  process.env.ANTIGRAVITY_REMOTE_URL ||
+  'https://accounts.google.com/AccountChooser?Email=thu.dvc75%40gmail.com&continue=https%3A%2F%2Fantigravity.google.com%2Fr%2Fa56b13c9-4923-4674-ab00-5398b153516d-v2';
 
 class AntigravityBotEngine {
   private pendingInput = new Map<string, { type: 'editcode' | 'createfile'; expiresAt: number }>();
@@ -391,7 +394,7 @@ class AntigravityBotEngine {
     const raw = String(payload.text || '').trim();
     const cbData = String(payload.callbackData || '').trim();
 
-    const reply = async (text: string, inlineKeyboard?: Array<Array<{ text: string; callback_data: string }>>) => {
+    const reply = async (text: string, inlineKeyboard?: Array<Array<{ text: string; callback_data?: string; url?: string }>>) => {
       const safeText = text.length > 3950 ? `${text.slice(0, 3920)}\n...(đã rút gọn)` : text;
       await axios
         .post(
@@ -431,6 +434,7 @@ class AntigravityBotEngine {
           `☁️ Sửa code & Commit khi tắt máy: ${ghConnected ? '🟢 Đã kết nối GitHub' : '⚪ Cần thêm GITHUB_TOKEN trên Render'}\n\n` +
           `💡 Hỗ trợ: Chat Code • Gửi Ảnh (Vision) • Gửi PDF/Tài liệu • /veanh (Tạo ảnh AI) • /editcode (Commit GitHub)`,
         [
+          [{ text: '🚀 Mở App Antigravity (thu.dvc75@gmail.com)', url: ANTIGRAVITY_REMOTE_URL }],
           [
             { text: '🤖 Đổi Provider / Model', callback_data: 'ag:providers' },
             { text: '📁 Chọn Project / Repo', callback_data: 'ag:projects' },
@@ -748,7 +752,7 @@ class AntigravityBotEngine {
       const cmd = (m?.[1] || '').toLowerCase();
       const arg = (m?.[2] || '').trim();
 
-      if (cmd === 'start' || cmd === 'menu' || cmd === 'help') {
+      if (cmd === 'start' || cmd === 'menu' || cmd === 'help' || cmd === 'antigravity') {
         await showMainMenu();
         return true;
       }
