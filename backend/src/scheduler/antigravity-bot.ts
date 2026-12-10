@@ -23,10 +23,19 @@ export interface IAntigravitySession {
   updatedAt: string;
 }
 
+export interface IMemoryItem {
+  id: string;
+  kind: 'text' | 'link' | 'photo' | 'document' | 'image_gen' | 'pin';
+  content: string;
+  summary?: string;
+  at: string;
+}
+
 interface IAntigravityStoreData {
   activeSessionByChat: Record<string, string>;
   activeRepoByChat: Record<string, string>;
   activeModelByChat?: Record<string, { providerId: string; model: string }>;
+  memoryByChat?: Record<string, IMemoryItem[]>;
   sessions: IAntigravitySession[];
 }
 
@@ -113,10 +122,11 @@ class AntigravityBotEngine {
         activeSessionByChat: parsed.activeSessionByChat || {},
         activeRepoByChat: parsed.activeRepoByChat || {},
         activeModelByChat: parsed.activeModelByChat || {},
+        memoryByChat: parsed.memoryByChat || {},
         sessions: Array.isArray(parsed.sessions) ? parsed.sessions : [],
       };
     } catch {
-      return { activeSessionByChat: {}, activeRepoByChat: {}, activeModelByChat: {}, sessions: [] };
+      return { activeSessionByChat: {}, activeRepoByChat: {}, activeModelByChat: {}, memoryByChat: {}, sessions: [] };
     }
   }
 
@@ -215,6 +225,142 @@ class AntigravityBotEngine {
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(p, JSON.stringify(data, null, 2));
     void globalCloudBackup.push();
+  }
+
+  private formatVNTime(iso: string): string {
+    try {
+      return new Date(iso).toLocaleString('vi-VN', {
+        timeZone: 'Asia/Ho_Chi_Minh',
+        hour: '2-digit',
+        minute: '2-digit',
+        day: '2-digit',
+        month: '2-digit',
+      });
+    } catch {
+      return iso.slice(0, 16);
+    }
+  }
+
+  private recordMemory(
+    data: IAntigravityStoreData,
+    chatKey: string,
+    kind: IMemoryItem['kind'],
+    content: string,
+    summary?: string
+  ) {
+    const clean = content.trim();
+    if (!clean) return;
+    data.memoryByChat = data.memoryByChat || {};
+    const list = data.memoryByChat[chatKey] || [];
+    const last = list[list.length - 1];
+    if (last && last.kind === kind && last.content === clean) return;
+    list.push({
+      id: uuidv4().slice(0, 8),
+      kind,
+      content: clean.slice(0, 1500),
+      summary: summary ? summary.trim().slice(0, 600) : undefined,
+      at: new Date().toISOString(),
+    });
+    if (list.length > 300) list.splice(0, list.length - 300);
+    data.memoryByChat[chatKey] = list;
+  }
+
+  private buildMemoryContext(
+    data: IAntigravityStoreData,
+    chatKey: string,
+    currentQuery: string,
+    currentSessionId: string
+  ): string {
+    const memList = data.memoryByChat?.[chatKey] || [];
+    const candidates: Array<{ key: string; text: string; at: string; priority: number }> = [];
+
+    // 1. All saved long-term memory items (links, photos, documents, pinned notes, past messages)
+    for (const m of memList) {
+      const tag =
+        m.kind === 'photo'
+          ? 'Ảnh Sếp gửi'
+          : m.kind === 'document'
+            ? 'Tài liệu Sếp gửi'
+            : m.kind === 'link'
+              ? 'Link Sếp gửi'
+              : m.kind === 'pin'
+                ? 'Ghi nhớ Sếp dặn'
+                : m.kind === 'image_gen'
+                  ? 'Yêu cầu vẽ ảnh'
+                  : 'Tin Sếp gửi';
+      const detail = m.summary ? `${m.content} | Nội dung/Tóm tắt: ${m.summary}` : m.content;
+      candidates.push({
+        key: `mem:${m.id}`,
+        text: `[${this.formatVNTime(m.at)} • ${tag}] ${detail}`,
+        at: m.at,
+        priority: m.kind === 'pin' ? 3 : m.kind === 'document' || m.kind === 'photo' || m.kind === 'link' ? 2 : 1,
+      });
+    }
+
+    // 2. Also include user messages from older sessions (or earlier in current session beyond last 14 turns)
+    for (const s of data.sessions.slice(0, 15)) {
+      const msgs = s.id === currentSessionId ? s.messages.slice(0, Math.max(0, s.messages.length - 14)) : s.messages;
+      for (const msg of msgs) {
+        if (msg.role !== 'user') continue;
+        const snippet = msg.content.trim().slice(0, 400);
+        if (!snippet) continue;
+        candidates.push({
+          key: `sess:${s.id}:${msg.at}:${snippet.slice(0, 24)}`,
+          text: `[${this.formatVNTime(msg.at)} • Phiên "${s.title}"] Sếp từng nhắn: ${snippet}`,
+          at: msg.at,
+          priority: 1,
+        });
+      }
+    }
+
+    if (candidates.length === 0) return '';
+
+    const normalize = (str: string) =>
+      str
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/đ/g, 'd');
+
+    const stopWords = new Set(['sep', 'em', 'toi', 'minh', 'anh', 'ban', 'nay', 'kia', 'gi', 'nao', 'cua', 'cho', 'voi', 'cac', 'nhung', 'lai', 'nho', 'gui', 'hoi', 'co', 'khong', 'la', 'duoc', 'the', 'nhu', 've', 'trong']);
+    const tokens = Array.from(
+      new Set(
+        normalize(currentQuery)
+          .split(/[^a-z0-9./:_-]+/)
+          .filter((t) => t.length >= 2 && !stopWords.has(t))
+      )
+    );
+
+    const scored = candidates.map((c, idx) => {
+      const normText = normalize(c.text);
+      let hits = 0;
+      for (const tok of tokens) {
+        if (normText.includes(tok)) hits += tok.length >= 5 ? 3 : 2;
+      }
+      return { ...c, hits, idx };
+    });
+
+    const picked = new Map<string, string>();
+    // Always include top 8 keyword-matched items
+    for (const item of [...scored].filter((x) => x.hits > 0).sort((a, b) => b.hits - a.hits || b.at.localeCompare(a.at)).slice(0, 8)) {
+      picked.set(item.key, item.text);
+    }
+    // Always include all pinned notes (up to 6 latest) + 8 most recent saved items so vague recall ("nãy sếp gửi gì?") always works
+    for (const item of [...scored].filter((x) => x.priority === 3).sort((a, b) => b.at.localeCompare(a.at)).slice(0, 6)) {
+      picked.set(item.key, item.text);
+    }
+    for (const item of [...scored].sort((a, b) => b.at.localeCompare(a.at)).slice(0, 10)) {
+      if (picked.size >= 16) break;
+      picked.set(item.key, item.text);
+    }
+
+    let out = '';
+    for (const line of picked.values()) {
+      const clipped = line.length > 320 ? `${line.slice(0, 320)}...` : line;
+      if (out.length + clipped.length + 2 > 2600) break;
+      out += `- ${clipped}\n`;
+    }
+    return out.trim();
   }
 
   private getGitHubToken(): string {
@@ -773,12 +919,32 @@ class AntigravityBotEngine {
         await showProvidersMenu();
         return true;
       }
-      if (cmd === 'veanh' || cmd === 'image' || cmd === 'anh') {
-        if (!arg) {
-          await reply('🎨 Cách dùng: `/veanh Chú mèo phi hành gia trên sao Hỏa phong cách 4K điện ảnh`');
+      if (cmd === 'nho' || cmd === 'ghinho' || cmd === 'memory') {
+        const data = this.readStore();
+        if (arg) {
+          this.recordMemory(data, chatKey, 'pin', arg);
+          this.writeStore(data);
+          await reply(`📌 Dạ Sếp, em đã ghi nhớ cẩn thận vào bộ nhớ lâu dài:\n• "${arg}"\n\nSau này Sếp chỉ cần hỏi lại là em nhắc ngay ạ.`);
           return true;
         }
-        await reply('🎨 Đang vẽ ảnh AI miễn phí (Cloudflare Flux / Pollinations)...');
+        const list = (data.memoryByChat?.[chatKey] || []).slice(-12).reverse();
+        if (list.length === 0) {
+          await reply('🧠 Dạ Sếp, bộ nhớ hiện chưa có mục nào. Sếp cứ nhắn tin, gửi ảnh/tài liệu/link hoặc dùng `/nho <nội dung>` là em sẽ lưu lại đầy đủ ạ.');
+          return true;
+        }
+        const lines = list.map((m, i) => `${i + 1}. [${this.formatVNTime(m.at)}] ${m.content.slice(0, 120)}`).join('\n');
+        await reply(`🧠 Dạ Sếp, đây là ${list.length} nội dung gần nhất em đang ghi nhớ (tổng ${(data.memoryByChat?.[chatKey] || []).length} mục):\n\n${lines}\n\n👉 Sếp có thể hỏi lại bất kỳ mục nào hoặc gõ \`/nho <nội dung>\` để ghim thêm ạ.`);
+        return true;
+      }
+      if (cmd === 'veanh' || cmd === 'image' || cmd === 'anh') {
+        if (!arg) {
+          await reply('🎨 Dạ Sếp, cách dùng: `/veanh Chú mèo phi hành gia trên sao Hỏa phong cách 4K điện ảnh`');
+          return true;
+        }
+        const memData = this.readStore();
+        this.recordMemory(memData, chatKey, 'image_gen', `Yêu cầu vẽ ảnh: ${arg}`);
+        this.writeStore(memData);
+        await reply('🎨 Dạ Sếp, em đang vẽ ảnh AI miễn phí (Cloudflare Flux / Pollinations)...');
         const creds = globalWorkflowStore.getCredentials() || {};
         const cfKey = String(creds.CLOUDFLARE_AI_API_KEY || process.env.CLOUDFLARE_AI_API_KEY || '').trim();
         const cfAccount = String(creds.CLOUDFLARE_ACCOUNT_ID || process.env.CLOUDFLARE_ACCOUNT_ID || '').trim();
@@ -863,11 +1029,15 @@ class AntigravityBotEngine {
     if (payload.photoFileId) {
       const llm = this.resolveSelectedLLM(chatKey, true);
       const isEditRequest = /(sửa ảnh|chỉnh ảnh|chỉnh sửa|đổi nền|thay nền|biến thành|phong cách|anime|pixar|edit|background|vẽ lại|làm đẹp|thêm chữ|xóa vật)/i.test(raw);
-      await reply(isEditRequest ? `🎨 Đang chỉnh sửa ảnh AI theo yêu cầu "${raw}"...` : `🖼️ Đang chạy PaddleOCR & phân tích ảnh bằng ${llm.providerLabel}...`);
+      await reply(
+        isEditRequest
+          ? `🎨 Dạ Sếp, em đang chỉnh sửa ảnh AI theo yêu cầu "${raw}"...`
+          : `🖼️ Dạ Sếp, em đang chạy PaddleOCR & phân tích ảnh bằng ${llm.providerLabel}...`
+      );
 
       const file = await this.downloadTelegramFile(botToken, payload.photoFileId);
       if (!file) {
-        await reply('❌ Không tải được ảnh từ Telegram.');
+        await reply('❌ Dạ Sếp, em chưa tải được ảnh từ Telegram, Sếp thử gửi lại giúp em nhé.');
         return true;
       }
 
@@ -909,7 +1079,7 @@ class AntigravityBotEngine {
             );
             const form = new FormData();
             form.append('chat_id', String(payload.chatId));
-            form.append('caption', `✨ Ảnh đã chỉnh sửa (Cloudflare Img2Img): ${raw}`);
+            form.append('caption', `✨ Dạ Sếp, ảnh đã chỉnh sửa xong (Cloudflare Img2Img): ${raw}`);
             form.append('photo', new Blob([Buffer.from(img2imgRes.data)], { type: 'image/png' }), 'edited.png');
             await axios.post(`https://api.telegram.org/bot${botToken}/sendPhoto`, form, { timeout: 25000 });
             sentEdited = true;
@@ -924,7 +1094,7 @@ class AntigravityBotEngine {
               if (b64) {
                 const form = new FormData();
                 form.append('chat_id', String(payload.chatId));
-                form.append('caption', `✨ Ảnh đã chỉnh sửa (Cloudflare Flux 1): ${raw}`);
+                form.append('caption', `✨ Dạ Sếp, ảnh đã chỉnh sửa xong (Cloudflare Flux 1): ${raw}`);
                 form.append('photo', new Blob([Buffer.from(b64, 'base64')], { type: 'image/jpeg' }), 'edited_flux.jpg');
                 await axios.post(`https://api.telegram.org/bot${botToken}/sendPhoto`, form, { timeout: 25000 });
                 sentEdited = true;
@@ -941,10 +1111,19 @@ class AntigravityBotEngine {
             .post(`https://api.telegram.org/bot${botToken}/sendPhoto`, {
               chat_id: payload.chatId,
               photo: fallbackUrl,
-              caption: `✨ Ảnh đã chỉnh sửa AI: ${raw}`,
+              caption: `✨ Dạ Sếp, ảnh đã chỉnh sửa xong: ${raw}`,
             })
-            .catch(async () => reply(`✨ Link ảnh đã chỉnh sửa:\n${fallbackUrl}`));
+            .catch(async () => reply(`✨ Dạ Sếp, link ảnh đã chỉnh sửa của Sếp ạ:\n${fallbackUrl}`));
         }
+
+        // Persist photo edit request into session & long-term memory
+        const { data, session } = this.getOrCreateSession(chatKey);
+        const nowIso = new Date().toISOString();
+        session.messages.push({ role: 'user', content: `[Sếp gửi ảnh yêu cầu chỉnh sửa]: ${raw}`, at: nowIso });
+        session.messages.push({ role: 'assistant', content: `Em đã chỉnh sửa ảnh theo yêu cầu "${raw}" (prompt: ${editPrompt.slice(0, 200)}).`, at: nowIso });
+        this.recordMemory(data, chatKey, 'photo', `Ảnh Sếp gửi để chỉnh sửa: ${raw}`, editPrompt.slice(0, 350));
+        session.updatedAt = nowIso;
+        this.writeStore(data);
         return true;
       }
 
@@ -957,6 +1136,11 @@ class AntigravityBotEngine {
       const aiRes = await globalAIRouter.routeAndExecute(
         [
           {
+            role: 'system',
+            content:
+              'Bạn là nhân viên trợ lý riêng tận tình & tỉ mỉ của Sếp Vinh. Luôn gọi người dùng là "Sếp" và xưng "em". Đọc kỹ chữ/chi tiết trong ảnh và trình bày gọn gàng bằng tiếng Việt.',
+          },
+          {
             role: 'user',
             content: [
               { type: 'text', text: promptText },
@@ -968,6 +1152,26 @@ class AntigravityBotEngine {
         llm.explicitProvider,
         { baseUrl: llm.baseUrl, apiKey: llm.apiKey, model: llm.model, temperature: 0.25 }
       );
+
+      // Persist photo & analysis into session + long-term memory
+      const { data, session } = this.getOrCreateSession(chatKey);
+      const nowIso = new Date().toISOString();
+      session.messages.push({
+        role: 'user',
+        content: `[Sếp gửi ảnh]${raw ? ` Ghi chú: ${raw}` : ''}`,
+        at: nowIso,
+      });
+      session.messages.push({ role: 'assistant', content: aiRes.text, at: nowIso });
+      this.recordMemory(
+        data,
+        chatKey,
+        'photo',
+        raw ? `Ảnh Sếp gửi (${raw})` : 'Ảnh Sếp gửi',
+        `${ocrRes.text ? `[OCR: ${ocrRes.text.slice(0, 200)}] ` : ''}${aiRes.text.slice(0, 420)}`
+      );
+      session.updatedAt = nowIso;
+      this.writeStore(data);
+
       await reply(`🖼️ ${aiRes.text}`);
       return true;
     }
@@ -976,10 +1180,10 @@ class AntigravityBotEngine {
     if (payload.documentFileId) {
       const fileName = payload.documentName || 'document.txt';
       const llm = this.resolveSelectedLLM(chatKey, false);
-      await reply(`📄 Đang đọc tài liệu "${fileName}" bằng MarkItDown/OCR & phân tích với ${llm.providerLabel}...`);
+      await reply(`📄 Dạ Sếp, em đang đọc tài liệu "${fileName}" bằng MarkItDown/OCR & phân tích với ${llm.providerLabel}...`);
       const file = await this.downloadTelegramFile(botToken, payload.documentFileId);
       if (!file) {
-        await reply('❌ Không tải được file từ Telegram.');
+        await reply('❌ Dạ Sếp, em chưa tải được file từ Telegram, Sếp thử gửi lại giúp em nhé.');
         return true;
       }
       const parsedDoc = await extractDocumentOrOCR(file.buffer, fileName);
@@ -987,24 +1191,45 @@ class AntigravityBotEngine {
         [
           {
             role: 'system',
-            content: 'Bạn là Antigravity AI phân tích tài liệu (Word/Excel/PowerPoint/PDF/Code) cực sắc nét bằng tiếng Việt.',
+            content:
+              'Bạn là nhân viên trợ lý riêng tận tình & tỉ mỉ của Sếp Vinh, chuyên phân tích tài liệu (Word/Excel/PowerPoint/PDF/Code). Luôn gọi người dùng là "Sếp" và xưng "em", trình bày sạch đẹp bằng tiếng Việt.',
           },
           {
             role: 'user',
-            content: `File: ${fileName} (Engine: ${parsedDoc.engine})\nYêu cầu của người dùng: ${raw || 'Tóm tắt chi tiết nội dung chính, rút ra các điểm quan trọng và đề xuất hành động.'}\n\nNội dung trích xuất:\n${parsedDoc.text}`,
+            content: `File: ${fileName} (Engine: ${parsedDoc.engine})\nYêu cầu của Sếp: ${raw || 'Tóm tắt chi tiết nội dung chính, rút ra các điểm quan trọng và đề xuất hành động.'}\n\nNội dung trích xuất:\n${parsedDoc.text}`,
           },
         ],
         'auto',
         llm.explicitProvider,
         { baseUrl: llm.baseUrl, apiKey: llm.apiKey, model: llm.model, temperature: 0.25 }
       );
+
+      // Persist document & analysis into session + long-term memory
+      const { data, session } = this.getOrCreateSession(chatKey);
+      const nowIso = new Date().toISOString();
+      session.messages.push({
+        role: 'user',
+        content: `[Sếp gửi tài liệu: ${fileName}]${raw ? ` Yêu cầu: ${raw}` : ''}`,
+        at: nowIso,
+      });
+      session.messages.push({ role: 'assistant', content: aiRes.text, at: nowIso });
+      this.recordMemory(
+        data,
+        chatKey,
+        'document',
+        `Tài liệu "${fileName}"${raw ? ` (${raw})` : ''}`,
+        `${aiRes.text.slice(0, 420)} | Trích đoạn gốc: ${parsedDoc.text.slice(0, 180)}`
+      );
+      session.updatedAt = nowIso;
+      this.writeStore(data);
+
       await reply(`📄 [${fileName}]\n\n${aiRes.text}`);
       return true;
     }
 
-    // 4. Free-form Antigravity AI Chat (with persistent session history & attentive, meticulous assistant soul)
+    // 4. Free-form Antigravity AI Chat (with persistent long-term memory & Sếp-em attentive assistant soul)
     if (raw) {
-      // Immediately show "typing..." in Telegram so user sees instant responsiveness
+      // Immediately show "typing..." in Telegram so Sếp sees instant responsiveness
       void axios
         .post(`https://api.telegram.org/bot${botToken}/sendChatAction`, { chat_id: payload.chatId, action: 'typing' }, { timeout: 5000 })
         .catch(() => undefined);
@@ -1015,25 +1240,51 @@ class AntigravityBotEngine {
       if (session.messages.length === 0) {
         session.title = raw.slice(0, 42);
       }
-      session.messages.push({ role: 'user', content: raw, at: now });
 
-      const historyMessages = session.messages.slice(-8).map((m) => ({
+      // Build long-term memory recall BEFORE pushing current message (so recall finds past items cleanly)
+      const memoryContext = this.buildMemoryContext(data, chatKey, raw, session.id);
+
+      session.messages.push({ role: 'user', content: raw, at: now });
+      if (session.messages.length > 200) {
+        session.messages.splice(0, session.messages.length - 200);
+      }
+
+      // Auto-record what Sếp sent into persistent long-term memory (synced encrypted to GitHub Gist)
+      const isPinRequest = /(nhớ giúp|ghi nhớ|lưu lại|đừng quên|nhớ kỹ|nhớ nhé|nhớ giùm|note lại)/i.test(raw);
+      const hasLink = /https?:\/\/\S+/i.test(raw);
+      if (isPinRequest) {
+        this.recordMemory(data, chatKey, 'pin', raw);
+      } else if (hasLink) {
+        this.recordMemory(data, chatKey, 'link', raw);
+      } else if (raw.length >= 6) {
+        this.recordMemory(data, chatKey, 'text', raw);
+      }
+
+      const historyMessages = session.messages.slice(-14).map((m) => ({
         role: m.role,
         content: m.content,
       }));
+
+      const memoryBlock = memoryContext
+        ? `\n\n[BỘ NHỚ LỊCH SỬ SẾP ĐÃ GỬI (Dùng để trả lời chính xác khi Sếp hỏi lại)]\n${memoryContext}`
+        : '';
 
       const aiRes = await globalAIRouter.routeAndExecute(
         [
           {
             role: 'system',
             content:
-              `[SOUL — TRỢ LÝ CÁ NHÂN TẬN TÌNH & TỈ MỈ]\n` +
-              `Bạn là trợ lý AI riêng của anh Vinh, luôn xưng "em" và gọi "anh" một cách ấm áp, lễ phép, chân thành và tự nhiên.\n` +
+              `[SOUL — NHÂN VIÊN TRỢ LÝ RIÊNG TẬN TÌNH & TỈ MỈ]\n` +
+              `Bạn là nhân viên / trợ lý AI riêng của Sếp Vinh.\n` +
+              `Quy tắc xưng hô BẮT BUỘC:\n` +
+              `- Luôn gọi người dùng là "Sếp" và xưng "em" một cách lễ phép, chuyên nghiệp, chân thành và tự nhiên (TUYỆT ĐỐI không gọi "bạn" hay "anh").\n` +
               `Phong cách làm việc:\n` +
-              `1. Tận tình: Thấu hiểu kỹ mục đích câu hỏi của anh, giải thích rõ ràng từng bước để anh dễ áp dụng ngay, không bao giờ trả lời cộc lốc hay máy móc.\n` +
-              `2. Tỉ mỉ: Trình bày sạch đẹp bằng gạch đầu dòng ngắn gọn, chú ý các chi tiết quan trọng và lưu ý nhỏ dễ bị bỏ sót.\n` +
-              `3. Gọn gàng trên điện thoại: Đi thẳng vào trọng tâm, dễ đọc nhanh, cuối câu có thể hỏi nhẹ 1 câu xem anh cần em hỗ trợ thêm bước tiếp theo không.\n` +
-              `4. Trả lời bằng tiếng Việt tự nhiên (trừ khi anh yêu cầu ngôn ngữ khác).`,
+              `1. Ghi nhớ chuẩn xác: Luôn đối chiếu kỹ lịch sử hội thoại và mục [BỘ NHỚ LỊCH SỬ SẾP ĐÃ GỬI] bên dưới. Khi Sếp hỏi lại bất kỳ tin nhắn, link, ảnh, tài liệu hay dặn dò nào trước đó, hãy trích dẫn chính xác, đầy đủ.\n` +
+              `2. Tận tình: Thấu hiểu kỹ mục đích công việc của Sếp, giải thích rõ ràng từng bước để Sếp dễ quyết định và áp dụng ngay, không bao giờ trả lời cộc lốc hay máy móc.\n` +
+              `3. Tỉ mỉ: Trình bày sạch đẹp bằng gạch đầu dòng ngắn gọn, chú ý các chi tiết quan trọng và lưu ý nhỏ dễ bị bỏ sót.\n` +
+              `4. Gọn gàng trên điện thoại: Đi thẳng vào trọng tâm, dễ đọc nhanh, cuối câu có thể hỏi nhẹ 1 câu xem Sếp cần em xử lý thêm bước tiếp theo không.\n` +
+              `5. Trả lời bằng tiếng Việt tự nhiên (trừ khi Sếp yêu cầu ngôn ngữ khác).` +
+              memoryBlock,
           },
           ...historyMessages,
         ],
