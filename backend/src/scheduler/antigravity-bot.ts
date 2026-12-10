@@ -101,12 +101,16 @@ const PROVIDER_CATALOG: IProviderPreset[] = [
 ];
 
 const DEFAULT_REPO = process.env.GITHUB_DEFAULT_REPO || 'vinh0407/VinceAutoN8N';
+const GOOGLE_PRIMARY_EMAIL = process.env.GOOGLE_PRIMARY_EMAIL || 'thu.dvc75@gmail.com';
 const ANTIGRAVITY_REMOTE_URL =
   process.env.ANTIGRAVITY_REMOTE_URL ||
   'https://accounts.google.com/AccountChooser?Email=thu.dvc75%40gmail.com&continue=https%3A%2F%2Fantigravity.google.com%2Fr%2Fa56b13c9-4923-4674-ab00-5398b153516d-v2';
+const GEMINI_PRO_URL = `https://accounts.google.com/AccountChooser?Email=${encodeURIComponent(GOOGLE_PRIMARY_EMAIL)}&continue=${encodeURIComponent('https://gemini.google.com/app')}`;
+const GOOGLE_FLOW_URL = `https://accounts.google.com/AccountChooser?Email=${encodeURIComponent(GOOGLE_PRIMARY_EMAIL)}&continue=${encodeURIComponent('https://labs.google/fx/tools/flow')}`;
+const GOOGLE_WHISK_URL = `https://accounts.google.com/AccountChooser?Email=${encodeURIComponent(GOOGLE_PRIMARY_EMAIL)}&continue=${encodeURIComponent('https://labs.google/fx/tools/whisk')}`;
 
 class AntigravityBotEngine {
-  private pendingInput = new Map<string, { type: 'editcode' | 'createfile' | 'set_title'; expiresAt: number }>();
+  private pendingInput = new Map<string, { type: 'editcode' | 'createfile' | 'set_title' | 'studio_image' | 'studio_video'; expiresAt: number }>();
 
   private getHonorific(data: IAntigravityStoreData, chatKey: string): string {
     return (data.preferredTitleByChat?.[chatKey] || '').trim() || 'Sếp';
@@ -626,9 +630,17 @@ class AntigravityBotEngine {
         `🤖 Trợ lý Vince — Xin chào ${title}!\n` +
           `• Xưng hô: em – ${title}\n` +
           `• AI: ${llm.providerLabel}\n` +
+          `• Google AI Pro: ${GOOGLE_PRIMARY_EMAIL}\n` +
           `• Phiên: ${session.title} (${session.messages.length} tin)`,
         [
-          [{ text: '🚀 Mở Antigravity', url: ANTIGRAVITY_REMOTE_URL }],
+          [
+            { text: '🚀 Mở Antigravity', url: ANTIGRAVITY_REMOTE_URL },
+            { text: '🎨 Studio Ảnh/Video AI', callback_data: 'ag:studio' },
+          ],
+          [
+            { text: '✨ Gemini Pro', url: GEMINI_PRO_URL },
+            { text: '🎬 Google Flow (Veo 3)', url: GOOGLE_FLOW_URL },
+          ],
           [
             { text: '⚡ Chế độ AI', callback_data: 'ag:providers' },
             { text: '💬 Lịch sử', callback_data: 'ag:history' },
@@ -637,6 +649,187 @@ class AntigravityBotEngine {
           [{ text: `🏷️ Đổi xưng hô (${title})`, callback_data: 'ag:title_menu' }],
         ]
       );
+    };
+
+    const showMediaStudioMenu = async () => {
+      const data = this.readStore();
+      const title = this.getHonorific(data, chatKey);
+      await reply(
+        `🎬 STUDIO ẢNH & VIDEO AI — TRỢ LÝ VINCE\n` +
+          `• Tài khoản liên kết: ${GOOGLE_PRIMARY_EMAIL} (Gemini Pro & Google Flow)\n\n` +
+          `Dạ ${title}, em có thể:\n` +
+          `1. Tạo ảnh AI gửi thẳng lên Telegram + xuất Prompt chuẩn Imagen 4 cho Gemini Pro.\n` +
+          `2. Viết kịch bản & Prompt chuẩn đạo diễn Veo 3 cho Google Flow (kèm góc máy + âm thanh).\n` +
+          `3. Mở nhanh Gemini Pro / Google Flow / Whisk đăng nhập sẵn tài khoản chính của ${title}.`,
+        [
+          [
+            { text: '🎨 Tạo Ảnh AI ngay', callback_data: 'ag:studio_image' },
+            { text: '🎬 Tạo Video AI (Flow)', callback_data: 'ag:studio_video' },
+          ],
+          [
+            { text: '✨ Mở Gemini Pro', url: GEMINI_PRO_URL },
+            { text: '🎥 Mở Google Flow (Veo 3)', url: GOOGLE_FLOW_URL },
+          ],
+          [
+            { text: '🖌️ Mở Google Whisk', url: GOOGLE_WHISK_URL },
+            { text: '⬅️ Menu Vince', callback_data: 'ag:menu' },
+          ],
+        ]
+      );
+    };
+
+    const runGenerateImage = async (promptRaw: string) => {
+      const { data, session } = this.getOrCreateSession(chatKey);
+      const title = this.getHonorific(data, chatKey);
+      const cleanIdea = promptRaw.trim();
+      if (!cleanIdea) {
+        await reply(`🎨 Dạ ${title}, cách dùng: \`/veanh Chú mèo phi hành gia trên sao Hỏa phong cách 4K điện ảnh\``);
+        return;
+      }
+
+      void axios
+        .post(`https://api.telegram.org/bot${botToken}/sendChatAction`, { chat_id: payload.chatId, action: 'upload_photo' }, { timeout: 5000 })
+        .catch(() => undefined);
+
+      // Step 1: Craft a studio-grade English prompt for Imagen 4 / Gemini Pro & Flux
+      const llm = this.resolveSelectedLLM(chatKey, false);
+      let enhancedPrompt = cleanIdea;
+      try {
+        const pRes = await globalAIRouter.routeAndExecute(
+          [
+            {
+              role: 'system',
+              content:
+                'You are an expert Google Imagen 4 / Gemini Pro visual prompt engineer. Rewrite the user idea into ONE rich, vivid English image generation prompt (lighting, camera lens, composition, ultra-detailed). Output ONLY the prompt text, no quotes, no explanation, max 350 characters.',
+            },
+            { role: 'user', content: cleanIdea },
+          ],
+          'auto',
+          llm.explicitProvider,
+          { baseUrl: llm.baseUrl, apiKey: llm.apiKey, model: llm.model, temperature: 0.4, timeoutMs: 10000 }
+        );
+        if (pRes.text && pRes.text.trim().length >= 8) {
+          enhancedPrompt = pRes.text.trim().replace(/^["'`]+|["'`]+$/g, '').slice(0, 450);
+        }
+      } catch {
+        // fallback to raw prompt
+      }
+
+      // Step 2: Generate instant preview image right in Telegram (Cloudflare Flux 1 Schnell -> Pollinations fallback)
+      const creds = globalWorkflowStore.getCredentials() || {};
+      const cfKey = String(creds.CLOUDFLARE_AI_API_KEY || process.env.CLOUDFLARE_AI_API_KEY || '').trim();
+      const cfAccount = String(creds.CLOUDFLARE_ACCOUNT_ID || process.env.CLOUDFLARE_ACCOUNT_ID || '').trim();
+      let sent = false;
+      if (cfKey && cfAccount) {
+        try {
+          const imgRes = await axios.post(
+            `https://api.cloudflare.com/client/v4/accounts/${cfAccount}/ai/run/@cf/black-forest-labs/flux-1-schnell`,
+            { prompt: enhancedPrompt },
+            { headers: { Authorization: `Bearer ${cfKey}` }, timeout: 30000 }
+          );
+          const b64 = imgRes.data?.result?.image;
+          if (b64) {
+            const form = new FormData();
+            form.append('chat_id', String(payload.chatId));
+            form.append('caption', `🎨 Dạ ${title}, em Vince đã tạo xong ảnh xem trước cho: "${cleanIdea}"`);
+            form.append('photo', new Blob([Buffer.from(b64, 'base64')], { type: 'image/jpeg' }), 'vince_ai_image.jpg');
+            await axios.post(`https://api.telegram.org/bot${botToken}/sendPhoto`, form, { timeout: 25000 });
+            sent = true;
+          }
+        } catch {
+          // fallback to Pollinations
+        }
+      }
+      if (!sent) {
+        const fallbackUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(enhancedPrompt)}?width=1024&height=1024&nologo=true`;
+        await axios
+          .post(`https://api.telegram.org/bot${botToken}/sendPhoto`, {
+            chat_id: payload.chatId,
+            photo: fallbackUrl,
+            caption: `🎨 Dạ ${title}, em Vince đã tạo xong ảnh xem trước cho: "${cleanIdea}"`,
+          })
+          .catch(async () => reply(`🎨 Dạ ${title}, link ảnh xem trước của ${title} ạ:\n${fallbackUrl}`));
+      }
+
+      // Step 3: Send Gemini Pro / Imagen 4 prompt card with 1-tap links to thu.dvc75@gmail.com
+      await reply(
+        `✨ Nếu ${title} muốn render bản chất lượng cao hơn bằng **Gemini Pro / Imagen 4** (${GOOGLE_PRIMARY_EMAIL}), ${title} chỉ cần chạm copy prompt chuẩn dưới đây rồi bấm mở Gemini Pro hoặc Google Flow ạ:\n\n` +
+          `\`${enhancedPrompt}\``,
+        [
+          [
+            { text: '✨ Mở Gemini Pro (thu.dvc75)', url: GEMINI_PRO_URL },
+            { text: '🎬 Mở Google Flow', url: GOOGLE_FLOW_URL },
+          ],
+          [
+            { text: '🎬 Biến ảnh này thành Video Flow', callback_data: 'ag:studio_video' },
+            { text: '🎨 Tạo ảnh khác', callback_data: 'ag:studio_image' },
+          ],
+        ]
+      );
+
+      // Save to session + long-term memory
+      const nowIso = new Date().toISOString();
+      session.messages.push({ role: 'user', content: `[${title} yêu cầu tạo ảnh AI]: ${cleanIdea}`, at: nowIso });
+      session.messages.push({ role: 'assistant', content: `Em Vince đã tạo ảnh AI và xuất prompt Gemini Pro/Imagen 4: ${enhancedPrompt}`, at: nowIso });
+      this.recordMemory(data, chatKey, 'image_gen', `Tạo ảnh AI: ${cleanIdea}`, `Prompt Gemini Pro/Imagen 4: ${enhancedPrompt}`);
+      session.updatedAt = nowIso;
+      this.writeStore(data);
+    };
+
+    const runGenerateVideo = async (promptRaw: string) => {
+      const { data, session } = this.getOrCreateSession(chatKey);
+      const title = this.getHonorific(data, chatKey);
+      const cleanIdea = promptRaw.trim();
+      if (!cleanIdea) {
+        await reply(`🎬 Dạ ${title}, cách dùng: \`/taovideo Video quảng cáo nước hoa sang trọng quay slow-motion 9:16 dưới ánh đèn vàng\``);
+        return;
+      }
+
+      void axios
+        .post(`https://api.telegram.org/bot${botToken}/sendChatAction`, { chat_id: payload.chatId, action: 'typing' }, { timeout: 5000 })
+        .catch(() => undefined);
+
+      const llm = this.resolveSelectedLLM(chatKey, false);
+      const aiRes = await globalAIRouter.routeAndExecute(
+        [
+          {
+            role: 'system',
+            content:
+              `Tên của bạn là Vince — trợ lý đạo diễn video AI chuyên viết prompt cho Google Flow (Veo 3) & Gemini Pro.\n` +
+              `Luôn xưng "em" và gọi người dùng là "${title}".\n` +
+              `Với ý tưởng video của ${title}, hãy trả lời gọn đẹp trên điện thoại theo đúng 4 phần:\n` +
+              `1. 🎬 Prompt chuẩn Google Flow / Veo 3 (tiếng Anh — bọc trong cặp dấu \`...\` để chạm 1 cái là copy, ghi rõ chủ thể, hành động, chuyển động máy quay, ánh sáng, phong cách điện ảnh, tỉ lệ khung hình và âm thanh/SFX).\n` +
+              `2. 📐 Thông số gợi ý trong Google Flow (Aspect ratio 9:16 hay 16:9, chế độ Text-to-Video hay Frames-to-Video, độ dài).\n` +
+              `3. 🎞️ Kịch bản mở rộng 2 cảnh tiếp theo (nếu ${title} muốn nối cảnh bằng Scene Builder trong Flow).\n` +
+              `4. Kết thúc bằng 1 câu hỏi ngắn xem ${title} có muốn em tạo luôn ảnh khung hình đầu tiên (Keyframe) để đưa vào Flow không.`,
+          },
+          { role: 'user', content: `Ý tưởng video AI: ${cleanIdea}` },
+        ],
+        'auto',
+        llm.explicitProvider,
+        { baseUrl: llm.baseUrl, apiKey: llm.apiKey, model: llm.model, temperature: 0.4, timeoutMs: 12000 }
+      );
+
+      await reply(
+        `🎬 Dạ ${title}, em Vince đã chuẩn bị xong gói Prompt Video AI chuẩn **Google Flow (Veo 3)** cho tài khoản \`${GOOGLE_PRIMARY_EMAIL}\`:\n\n${aiRes.text}`,
+        [
+          [
+            { text: '🎬 Mở Google Flow — Veo 3 (thu.dvc75)', url: GOOGLE_FLOW_URL },
+            { text: '✨ Mở Gemini Pro', url: GEMINI_PRO_URL },
+          ],
+          [
+            { text: '🎨 Tạo ảnh Keyframe mở đầu', callback_data: 'ag:studio_image' },
+            { text: '🎬 Tạo kịch bản video khác', callback_data: 'ag:studio_video' },
+          ],
+        ]
+      );
+
+      const nowIso = new Date().toISOString();
+      session.messages.push({ role: 'user', content: `[${title} yêu cầu tạo video AI Google Flow]: ${cleanIdea}`, at: nowIso });
+      session.messages.push({ role: 'assistant', content: aiRes.text, at: nowIso });
+      this.recordMemory(data, chatKey, 'text', `Tạo video AI Google Flow: ${cleanIdea}`, aiRes.text.slice(0, 450));
+      session.updatedAt = nowIso;
+      this.writeStore(data);
     };
 
     const showProvidersMenu = async () => {
@@ -940,13 +1133,32 @@ class AntigravityBotEngine {
         await reply('✏️ Dạ, em là Vince. Em nên gọi mình là gì ạ? Nhắn trực tiếp danh xưng (VD: `Boss Vinh`, `Sếp`, `Anh Vinh`):');
         return true;
       }
+      if (action === 'studio') {
+        await answerCb();
+        await showMediaStudioMenu();
+        return true;
+      }
+      if (action === 'studio_image') {
+        const title = this.getHonorific(this.readStore(), chatKey);
+        this.pendingInput.set(chatKey, { type: 'studio_image', expiresAt: Date.now() + 10 * 60 * 1000 });
+        await answerCb('Nhập ý tưởng ảnh AI');
+        await reply(`🎨 Dạ ${title}, ${title} muốn em Vince tạo ảnh gì ạ?\n(Cứ mô tả tự nhiên bằng tiếng Việt, em sẽ vừa vẽ ảnh gửi ngay lên đây vừa xuất Prompt chuẩn Gemini Pro / Imagen 4 ạ!)`);
+        return true;
+      }
+      if (action === 'studio_video') {
+        const title = this.getHonorific(this.readStore(), chatKey);
+        this.pendingInput.set(chatKey, { type: 'studio_video', expiresAt: Date.now() + 10 * 60 * 1000 });
+        await answerCb('Nhập ý tưởng video AI');
+        await reply(`🎬 Dạ ${title}, ${title} muốn làm video AI chủ đề gì ạ?\n(Mô tả ngắn gọn, em Vince sẽ lên Prompt đạo diễn chuẩn Google Flow Veo 3 + góc máy + âm thanh cho tài khoản ${GOOGLE_PRIMARY_EMAIL} ạ!)`);
+        return true;
+      }
       if (action === 'workflows') {
         await answerCb();
         return false; // let TelegramPollingManager handle /workflows inline buttons
       }
     }
 
-    // 2. Pending interactive prompt (Edit/Create file or Custom Honorific Setup)
+    // 2. Pending interactive prompt (Edit/Create file, Custom Honorific, or Studio Image/Video)
     const pending = this.pendingInput.get(chatKey);
     if (pending && pending.expiresAt > Date.now() && raw && !raw.startsWith('/')) {
       this.pendingInput.delete(chatKey);
@@ -960,6 +1172,14 @@ class AntigravityBotEngine {
           `✅ Dạ ${chosenTitle}! Em là Vince — em đã lưu cách xưng hô mới ("em – ${chosenTitle}") rồi ạ. ${chosenTitle} cần em hỗ trợ việc gì cứ nhắn ngay nhé!`,
           [[{ text: '🏠 Menu Vince', callback_data: 'ag:menu' }]]
         );
+        return true;
+      }
+      if (pending.type === 'studio_image') {
+        await runGenerateImage(raw);
+        return true;
+      }
+      if (pending.type === 'studio_video') {
+        await runGenerateVideo(raw);
         return true;
       }
       await runEditOrCreateFile(pending.type, raw);
@@ -998,6 +1218,10 @@ class AntigravityBotEngine {
         await showMainMenu();
         return true;
       }
+      if (cmd === 'studio' || cmd === 'gemini') {
+        await showMediaStudioMenu();
+        return true;
+      }
       if (cmd === 'model' || cmd === 'provider' || cmd === 'providers') {
         await showProvidersMenu();
         return true;
@@ -1020,50 +1244,16 @@ class AntigravityBotEngine {
         await reply(`🧠 Dạ ${title}, đây là ${list.length} nội dung gần nhất em Vince đang ghi nhớ (tổng ${(data.memoryByChat?.[chatKey] || []).length} mục):\n\n${lines}\n\n👉 ${title} có thể hỏi lại bất kỳ mục nào hoặc gõ \`/nho <nội dung>\` để ghim thêm ạ.`);
         return true;
       }
-      if (cmd === 'veanh' || cmd === 'image' || cmd === 'anh') {
-        const memData = this.readStore();
-        const title = this.getHonorific(memData, chatKey);
+      if (cmd === 'veanh' || cmd === 'image' || cmd === 'anh' || cmd === 'taoanh') {
+        await runGenerateImage(arg);
+        return true;
+      }
+      if (cmd === 'taovideo' || cmd === 'video' || cmd === 'flow' || cmd === 'veo') {
         if (!arg) {
-          await reply(`🎨 Dạ ${title}, cách dùng: \`/veanh Chú mèo phi hành gia trên sao Hỏa phong cách 4K điện ảnh\``);
+          await showMediaStudioMenu();
           return true;
         }
-        this.recordMemory(memData, chatKey, 'image_gen', `Yêu cầu vẽ ảnh: ${arg}`);
-        this.writeStore(memData);
-        await reply('🎨 Dạ Sếp, em đang vẽ ảnh AI miễn phí (Cloudflare Flux / Pollinations)...');
-        const creds = globalWorkflowStore.getCredentials() || {};
-        const cfKey = String(creds.CLOUDFLARE_AI_API_KEY || process.env.CLOUDFLARE_AI_API_KEY || '').trim();
-        const cfAccount = String(creds.CLOUDFLARE_ACCOUNT_ID || process.env.CLOUDFLARE_ACCOUNT_ID || '').trim();
-        let sent = false;
-        if (cfKey && cfAccount) {
-          try {
-            const imgRes = await axios.post(
-              `https://api.cloudflare.com/client/v4/accounts/${cfAccount}/ai/run/@cf/black-forest-labs/flux-1-schnell`,
-              { prompt: arg },
-              { headers: { Authorization: `Bearer ${cfKey}` }, timeout: 30000 }
-            );
-            const b64 = imgRes.data?.result?.image;
-            if (b64) {
-              const form = new FormData();
-              form.append('chat_id', String(payload.chatId));
-              form.append('caption', `🎨 Ảnh AI (Cloudflare Flux 1 Schnell): ${arg}`);
-              form.append('photo', new Blob([Buffer.from(b64, 'base64')], { type: 'image/jpeg' }), 'ai_image.jpg');
-              await axios.post(`https://api.telegram.org/bot${botToken}/sendPhoto`, form, { timeout: 25000 });
-              sent = true;
-            }
-          } catch {
-            // fallback to URL
-          }
-        }
-        if (!sent) {
-          const fallbackUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(arg)}?width=1024&height=1024&nologo=true`;
-          await axios
-            .post(`https://api.telegram.org/bot${botToken}/sendPhoto`, {
-              chat_id: payload.chatId,
-              photo: fallbackUrl,
-              caption: `🎨 Ảnh AI: ${arg}`,
-            })
-            .catch(async () => reply(`🎨 Link ảnh AI của bạn:\n${fallbackUrl}`));
-        }
+        await runGenerateVideo(arg);
         return true;
       }
       if (cmd === 'projects' || cmd === 'duan') {
@@ -1315,8 +1505,19 @@ class AntigravityBotEngine {
       return true;
     }
 
-    // 4. Free-form Vince AI Chat (with persistent long-term memory & customizable Boss/Sếp/Anh honorific)
+    // 4. Free-form Vince AI Chat (with natural-language Image/Video AI routing, persistent memory & honorific)
     if (raw) {
+      const nlImgMatch = raw.match(/^(?:(?:em\s+|vince\s+)?(?:hãy\s+)?(?:tạo ảnh|vẽ ảnh|tạo hình|vẽ giúp|tạo bức ảnh)(?:\s+ai)?(?:\s+cho\s+\S+)?)\s+([\s\S]{3,})$/i);
+      if (nlImgMatch) {
+        await runGenerateImage(nlImgMatch[1]);
+        return true;
+      }
+      const nlVidMatch = raw.match(/^(?:(?:em\s+|vince\s+)?(?:hãy\s+)?(?:tạo video|làm video|tạo clip|làm clip)(?:\s+ai|\s+veo|\s+flow)?(?:\s+cho\s+\S+)?)\s+([\s\S]{3,})$/i);
+      if (nlVidMatch) {
+        await runGenerateVideo(nlVidMatch[1]);
+        return true;
+      }
+
       // Immediately show "typing..." in Telegram so user sees instant responsiveness
       void axios
         .post(`https://api.telegram.org/bot${botToken}/sendChatAction`, { chat_id: payload.chatId, action: 'typing' }, { timeout: 5000 })
