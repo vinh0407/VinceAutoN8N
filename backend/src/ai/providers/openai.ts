@@ -65,7 +65,7 @@ export class OpenAIProvider implements IAIProvider {
             Authorization: `Bearer ${apiKey}`,
             'Content-Type': 'application/json',
           },
-          timeout: 60000,
+          timeout: options?.timeoutMs ?? 20000,
         }
       );
 

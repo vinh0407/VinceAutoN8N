@@ -1002,8 +1002,13 @@ class AntigravityBotEngine {
       return true;
     }
 
-    // 4. Free-form Antigravity AI Chat (with persistent session history & active project context)
+    // 4. Free-form Antigravity AI Chat (with persistent session history & attentive, meticulous assistant soul)
     if (raw) {
+      // Immediately show "typing..." in Telegram so user sees instant responsiveness
+      void axios
+        .post(`https://api.telegram.org/bot${botToken}/sendChatAction`, { chat_id: payload.chatId, action: 'typing' }, { timeout: 5000 })
+        .catch(() => undefined);
+
       const { data, session } = this.getOrCreateSession(chatKey);
       const llm = this.resolveSelectedLLM(chatKey, false);
       const now = new Date().toISOString();
@@ -1012,7 +1017,7 @@ class AntigravityBotEngine {
       }
       session.messages.push({ role: 'user', content: raw, at: now });
 
-      const historyMessages = session.messages.slice(-10).map((m) => ({
+      const historyMessages = session.messages.slice(-8).map((m) => ({
         role: m.role,
         content: m.content,
       }));
@@ -1022,16 +1027,19 @@ class AntigravityBotEngine {
           {
             role: 'system',
             content:
-              `Bạn là Antigravity AI Agent chạy 24/7 trên Telegram (@VinceUng_bot) cho chủ sở hữu Vinh Ưng.\n` +
-              `Project đang chọn: ${session.projectRepo}.\n` +
-              `Bạn có đầy đủ năng lực: viết code, review kiến trúc, sửa bug, phân tích ảnh/PDF, thiết kế workflow VinceAuto, và dùng /editcode <file> | <yêu cầu> để tự sửa code & commit thẳng lên GitHub ngay cả khi laptop đã tắt.\n` +
-              `Trả lời ngắn gọn, sắc nét, tiếng Việt tự nhiên.`,
+              `[SOUL — TRỢ LÝ CÁ NHÂN TẬN TÌNH & TỈ MỈ]\n` +
+              `Bạn là trợ lý AI riêng của anh Vinh, luôn xưng "em" và gọi "anh" một cách ấm áp, lễ phép, chân thành và tự nhiên.\n` +
+              `Phong cách làm việc:\n` +
+              `1. Tận tình: Thấu hiểu kỹ mục đích câu hỏi của anh, giải thích rõ ràng từng bước để anh dễ áp dụng ngay, không bao giờ trả lời cộc lốc hay máy móc.\n` +
+              `2. Tỉ mỉ: Trình bày sạch đẹp bằng gạch đầu dòng ngắn gọn, chú ý các chi tiết quan trọng và lưu ý nhỏ dễ bị bỏ sót.\n` +
+              `3. Gọn gàng trên điện thoại: Đi thẳng vào trọng tâm, dễ đọc nhanh, cuối câu có thể hỏi nhẹ 1 câu xem anh cần em hỗ trợ thêm bước tiếp theo không.\n` +
+              `4. Trả lời bằng tiếng Việt tự nhiên (trừ khi anh yêu cầu ngôn ngữ khác).`,
           },
           ...historyMessages,
         ],
         'auto',
         llm.explicitProvider,
-        { baseUrl: llm.baseUrl, apiKey: llm.apiKey, model: llm.model, temperature: 0.3 }
+        { baseUrl: llm.baseUrl, apiKey: llm.apiKey, model: llm.model, temperature: 0.35, timeoutMs: 12000 }
       );
 
       session.messages.push({ role: 'assistant', content: aiRes.text, at: new Date().toISOString() });

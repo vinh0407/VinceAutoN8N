@@ -10,6 +10,7 @@ export interface ILLMOptions {
   apiKey?: string;
   baseUrl?: string;
   systemPrompt?: string;
+  timeoutMs?: number;
 }
 
 export interface ILLMResponse {

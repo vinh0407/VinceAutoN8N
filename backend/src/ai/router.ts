@@ -99,25 +99,49 @@ class AgyAgentProvider implements IAIProvider {
         candidates.push({ label: 'OpenCode MiMo', baseUrl: 'https://opencode.ai/zen/v1', apiKey: opencodeKey, model: 'mimo-v2.6-flash-free' });
       }
     } else {
-      // Unified Flagship Smart & Code Failover Pool (OmniRouter style!)
-      if (opencodeKey) {
-        candidates.push({ label: 'OpenCode DeepSeek V4.1', baseUrl: 'https://opencode.ai/zen/v1', apiKey: opencodeKey, model: 'deepseek-v4.1-flash-free' });
-        candidates.push({ label: 'OpenCode GLM 5.3', baseUrl: 'https://opencode.ai/zen/v1', apiKey: opencodeKey, model: 'glm-5.3-flash-free' });
-      }
-      if (openRouterKey) {
-        if (preferCode) {
-          candidates.push({ label: 'OpenRouter North Code', baseUrl: 'https://openrouter.ai/api/v1', apiKey: openRouterKey, model: 'cohere/north-mini-code:free' });
+      // Adaptive Smart Routing: heavy coding/deep reasoning vs ultra-fast everyday assistant (<1-2s!)
+      const lastUserRaw = messages.slice().reverse().find((m) => m.role === 'user')?.content || '';
+      const lastUserText = typeof lastUserRaw === 'string' ? lastUserRaw : '';
+      const isDeepCodeTask =
+        preferCode ||
+        /(viết code|sửa code|debug|refactor|typescript|javascript|python|react|sql|api|kiến trúc|thuật toán|```)/i.test(
+          lastUserText
+        );
+
+      if (isDeepCodeTask) {
+        if (cfKey && cfAccount) {
+          candidates.push({ label: 'Cloudflare DeepSeek R1', baseUrl: `https://api.cloudflare.com/client/v4/accounts/${cfAccount}/ai/v1`, apiKey: cfKey, model: '@cf/deepseek-ai/deepseek-r1-distill-qwen-32b' });
         }
-        candidates.push({ label: 'OpenRouter 550B Ultra', baseUrl: 'https://openrouter.ai/api/v1', apiKey: openRouterKey, model: 'nvidia/nemotron-3-ultra-550b-a55b:free' });
-        candidates.push({ label: 'OpenRouter Auto Free', baseUrl: 'https://openrouter.ai/api/v1', apiKey: openRouterKey, model: 'openrouter/free' });
-      }
-      if (cfKey && cfAccount) {
-        candidates.push({ label: 'Cloudflare DeepSeek R1', baseUrl: `https://api.cloudflare.com/client/v4/accounts/${cfAccount}/ai/v1`, apiKey: cfKey, model: '@cf/deepseek-ai/deepseek-r1-distill-qwen-32b' });
-        candidates.push({ label: 'Cloudflare Llama 3.1', baseUrl: `https://api.cloudflare.com/client/v4/accounts/${cfAccount}/ai/v1`, apiKey: cfKey, model: '@cf/meta/llama-3.1-8b-instruct-fp8-fast' });
+        if (openRouterKey) {
+          candidates.push({ label: 'OpenRouter North Code', baseUrl: 'https://openrouter.ai/api/v1', apiKey: openRouterKey, model: 'cohere/north-mini-code:free' });
+          candidates.push({ label: 'OpenRouter 550B Ultra', baseUrl: 'https://openrouter.ai/api/v1', apiKey: openRouterKey, model: 'nvidia/nemotron-3-ultra-550b-a55b:free' });
+          candidates.push({ label: 'OpenRouter Auto Free', baseUrl: 'https://openrouter.ai/api/v1', apiKey: openRouterKey, model: 'openrouter/free' });
+        }
+        if (opencodeKey) {
+          candidates.push({ label: 'OpenCode DeepSeek V4.1', baseUrl: 'https://opencode.ai/zen/v1', apiKey: opencodeKey, model: 'deepseek-v4.1-flash-free' });
+        }
+        if (cfKey && cfAccount) {
+          candidates.push({ label: 'Cloudflare Fast', baseUrl: `https://api.cloudflare.com/client/v4/accounts/${cfAccount}/ai/v1`, apiKey: cfKey, model: '@cf/meta/llama-3.1-8b-instruct-fp8-fast' });
+        }
+      } else {
+        // Everyday assistant chat: Cloudflare Fast (<1s!) first -> OpenRouter -> Cloudflare R1 -> OpenCode
+        if (cfKey && cfAccount) {
+          candidates.push({ label: 'Cloudflare Fast', baseUrl: `https://api.cloudflare.com/client/v4/accounts/${cfAccount}/ai/v1`, apiKey: cfKey, model: '@cf/meta/llama-3.1-8b-instruct-fp8-fast' });
+        }
+        if (openRouterKey) {
+          candidates.push({ label: 'OpenRouter Auto Free', baseUrl: 'https://openrouter.ai/api/v1', apiKey: openRouterKey, model: 'openrouter/free' });
+          candidates.push({ label: 'OpenRouter 550B Ultra', baseUrl: 'https://openrouter.ai/api/v1', apiKey: openRouterKey, model: 'nvidia/nemotron-3-ultra-550b-a55b:free' });
+        }
+        if (cfKey && cfAccount) {
+          candidates.push({ label: 'Cloudflare DeepSeek R1', baseUrl: `https://api.cloudflare.com/client/v4/accounts/${cfAccount}/ai/v1`, apiKey: cfKey, model: '@cf/deepseek-ai/deepseek-r1-distill-qwen-32b' });
+        }
+        if (opencodeKey) {
+          candidates.push({ label: 'OpenCode DeepSeek V4.1', baseUrl: 'https://opencode.ai/zen/v1', apiKey: opencodeKey, model: 'deepseek-v4.1-flash-free' });
+          candidates.push({ label: 'OpenCode GLM 5.3', baseUrl: 'https://opencode.ai/zen/v1', apiKey: opencodeKey, model: 'glm-5.3-flash-free' });
+        }
       }
       if (nvidiaKey) {
         candidates.push({ label: 'NVIDIA Kimi K3.1 Pro', baseUrl: 'https://integrate.api.nvidia.com/v1', apiKey: nvidiaKey, model: 'moonshotai/kimi-k3.1-pro' });
-        candidates.push({ label: 'NVIDIA Mistral Large 4', baseUrl: 'https://integrate.api.nvidia.com/v1', apiKey: nvidiaKey, model: 'mistralai/mistral-large-4-1t-a52b' });
       }
       if (orcaKey) {
         candidates.push({ label: 'OrcaRouter GLM 5.3', baseUrl: 'https://api.orcarouter.ai/v1', apiKey: orcaKey, model: 'z-ai/glm-5.3-flash-free' });
@@ -150,6 +174,7 @@ class AgyAgentProvider implements IAIProvider {
           baseUrl: c.baseUrl,
           apiKey: c.apiKey,
           model: c.model,
+          timeoutMs: options?.timeoutMs ?? 12000,
         });
         if (res?.text && !res.text.includes('chưa được cung cấp')) {
           this.cooldownUntil.delete(key);
