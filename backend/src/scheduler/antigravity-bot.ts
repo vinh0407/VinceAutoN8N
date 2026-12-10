@@ -35,6 +35,7 @@ interface IAntigravityStoreData {
   activeSessionByChat: Record<string, string>;
   activeRepoByChat: Record<string, string>;
   activeModelByChat?: Record<string, { providerId: string; model: string }>;
+  preferredTitleByChat?: Record<string, string>;
   memoryByChat?: Record<string, IMemoryItem[]>;
   sessions: IAntigravitySession[];
 }
@@ -105,7 +106,11 @@ const ANTIGRAVITY_REMOTE_URL =
   'https://accounts.google.com/AccountChooser?Email=thu.dvc75%40gmail.com&continue=https%3A%2F%2Fantigravity.google.com%2Fr%2Fa56b13c9-4923-4674-ab00-5398b153516d-v2';
 
 class AntigravityBotEngine {
-  private pendingInput = new Map<string, { type: 'editcode' | 'createfile'; expiresAt: number }>();
+  private pendingInput = new Map<string, { type: 'editcode' | 'createfile' | 'set_title'; expiresAt: number }>();
+
+  private getHonorific(data: IAntigravityStoreData, chatKey: string): string {
+    return (data.preferredTitleByChat?.[chatKey] || '').trim() || 'Sếp';
+  }
 
   private storePath(): string {
     return path.join(globalWorkflowStore.getDataDir(), 'antigravity-chats.json');
@@ -122,11 +127,12 @@ class AntigravityBotEngine {
         activeSessionByChat: parsed.activeSessionByChat || {},
         activeRepoByChat: parsed.activeRepoByChat || {},
         activeModelByChat: parsed.activeModelByChat || {},
+        preferredTitleByChat: parsed.preferredTitleByChat || {},
         memoryByChat: parsed.memoryByChat || {},
         sessions: Array.isArray(parsed.sessions) ? parsed.sessions : [],
       };
     } catch {
-      return { activeSessionByChat: {}, activeRepoByChat: {}, activeModelByChat: {}, memoryByChat: {}, sessions: [] };
+      return { activeSessionByChat: {}, activeRepoByChat: {}, activeModelByChat: {}, preferredTitleByChat: {}, memoryByChat: {}, sessions: [] };
     }
   }
 
@@ -596,11 +602,29 @@ class AntigravityBotEngine {
         .catch(() => undefined);
     };
 
+    const showTitleSetupPrompt = async (isFirstSetup = false) => {
+      const data = this.readStore();
+      const current = data.preferredTitleByChat?.[chatKey];
+      const header = isFirstSetup
+        ? `👋 Dạ xin chào! Em là *Vince* — trợ lý cá nhân tận tình & tỉ mỉ của mình ạ.\n\nTrước khi bắt đầu, em nên gọi mình là gì để xưng hô cho thật tự nhiên ạ?`
+        : `🏷️ Dạ, em là *Vince* (hiện đang gọi là "${current || 'chưa chọn'}"). Em nên đổi cách gọi thành gì ạ?`;
+      await reply(header, [
+        [
+          { text: '👑 Boss', callback_data: 'ag:set_title:Boss' },
+          { text: '💼 Sếp', callback_data: 'ag:set_title:Sếp' },
+          { text: '🤝 Anh', callback_data: 'ag:set_title:Anh' },
+        ],
+        [{ text: '✏️ Tự nhập cách gọi khác', callback_data: 'ag:set_title_custom' }],
+      ]);
+    };
+
     const showMainMenu = async () => {
-      const { session } = this.getOrCreateSession(chatKey);
+      const { data, session } = this.getOrCreateSession(chatKey);
+      const title = this.getHonorific(data, chatKey);
       const llm = this.resolveSelectedLLM(chatKey);
       await reply(
-        `🤖 Antigravity Chatbot\n` +
+        `🤖 Trợ lý Vince — Xin chào ${title}!\n` +
+          `• Xưng hô: em – ${title}\n` +
           `• AI: ${llm.providerLabel}\n` +
           `• Phiên: ${session.title} (${session.messages.length} tin)`,
         [
@@ -610,6 +634,7 @@ class AntigravityBotEngine {
             { text: '💬 Lịch sử', callback_data: 'ag:history' },
             { text: '🆕 Mới', callback_data: 'ag:newchat' },
           ],
+          [{ text: `🏷️ Đổi xưng hô (${title})`, callback_data: 'ag:title_menu' }],
         ]
       );
     };
@@ -891,16 +916,52 @@ class AntigravityBotEngine {
         await reply('✨ Nhắn theo mẫu:\n`đường_dẫn_file | mô tả nội dung file mới`\nVD: `docs/mobile-guide.md | Hướng dẫn dùng bot trên điện thoại`');
         return true;
       }
+      if (action === 'title_menu') {
+        await answerCb();
+        await showTitleSetupPrompt(false);
+        return true;
+      }
+      if (action === 'set_title') {
+        const chosenTitle = val.trim().slice(0, 30) || 'Sếp';
+        const data = this.readStore();
+        data.preferredTitleByChat = data.preferredTitleByChat || {};
+        data.preferredTitleByChat[chatKey] = chosenTitle;
+        this.writeStore(data);
+        await answerCb(`Em sẽ gọi là ${chosenTitle}`);
+        await reply(
+          `✅ Dạ ${chosenTitle}! Em là Vince — từ giờ em sẽ luôn gọi ${chosenTitle} là "${chosenTitle}" và xưng "em" ạ.\n\n${chosenTitle} cần em hỗ trợ việc gì cứ nhắn trực tiếp cho em nhé!`,
+          [[{ text: '🏠 Menu Vince', callback_data: 'ag:menu' }]]
+        );
+        return true;
+      }
+      if (action === 'set_title_custom') {
+        this.pendingInput.set(chatKey, { type: 'set_title', expiresAt: Date.now() + 10 * 60 * 1000 });
+        await answerCb('Nhập cách gọi mong muốn');
+        await reply('✏️ Dạ, em là Vince. Em nên gọi mình là gì ạ? Nhắn trực tiếp danh xưng (VD: `Boss Vinh`, `Sếp`, `Anh Vinh`):');
+        return true;
+      }
       if (action === 'workflows') {
         await answerCb();
         return false; // let TelegramPollingManager handle /workflows inline buttons
       }
     }
 
-    // 2. Pending interactive prompt (Edit/Create file)
+    // 2. Pending interactive prompt (Edit/Create file or Custom Honorific Setup)
     const pending = this.pendingInput.get(chatKey);
     if (pending && pending.expiresAt > Date.now() && raw && !raw.startsWith('/')) {
       this.pendingInput.delete(chatKey);
+      if (pending.type === 'set_title') {
+        const chosenTitle = raw.trim().slice(0, 30) || 'Sếp';
+        const data = this.readStore();
+        data.preferredTitleByChat = data.preferredTitleByChat || {};
+        data.preferredTitleByChat[chatKey] = chosenTitle;
+        this.writeStore(data);
+        await reply(
+          `✅ Dạ ${chosenTitle}! Em là Vince — em đã lưu cách xưng hô mới ("em – ${chosenTitle}") rồi ạ. ${chosenTitle} cần em hỗ trợ việc gì cứ nhắn ngay nhé!`,
+          [[{ text: '🏠 Menu Vince', callback_data: 'ag:menu' }]]
+        );
+        return true;
+      }
       await runEditOrCreateFile(pending.type, raw);
       return true;
     }
@@ -911,7 +972,29 @@ class AntigravityBotEngine {
       const cmd = (m?.[1] || '').toLowerCase();
       const arg = (m?.[2] || '').trim();
 
-      if (cmd === 'start' || cmd === 'menu' || cmd === 'help' || cmd === 'antigravity') {
+      if (cmd === 'start') {
+        const data = this.readStore();
+        if (!data.preferredTitleByChat?.[chatKey]) {
+          await showTitleSetupPrompt(true);
+        } else {
+          await showMainMenu();
+        }
+        return true;
+      }
+      if (cmd === 'setup' || cmd === 'xungho' || cmd === 'ten') {
+        if (arg) {
+          const chosenTitle = arg.slice(0, 30);
+          const data = this.readStore();
+          data.preferredTitleByChat = data.preferredTitleByChat || {};
+          data.preferredTitleByChat[chatKey] = chosenTitle;
+          this.writeStore(data);
+          await reply(`✅ Dạ ${chosenTitle}! Em là Vince — từ giờ em sẽ gọi là "${chosenTitle}" và xưng "em" ạ.`);
+          return true;
+        }
+        await showTitleSetupPrompt(false);
+        return true;
+      }
+      if (cmd === 'menu' || cmd === 'help' || cmd === 'antigravity') {
         await showMainMenu();
         return true;
       }
@@ -921,27 +1004,29 @@ class AntigravityBotEngine {
       }
       if (cmd === 'nho' || cmd === 'ghinho' || cmd === 'memory') {
         const data = this.readStore();
+        const title = this.getHonorific(data, chatKey);
         if (arg) {
           this.recordMemory(data, chatKey, 'pin', arg);
           this.writeStore(data);
-          await reply(`📌 Dạ Sếp, em đã ghi nhớ cẩn thận vào bộ nhớ lâu dài:\n• "${arg}"\n\nSau này Sếp chỉ cần hỏi lại là em nhắc ngay ạ.`);
+          await reply(`📌 Dạ ${title}, em Vince đã ghi nhớ cẩn thận vào bộ nhớ lâu dài:\n• "${arg}"\n\nSau này ${title} chỉ cần hỏi lại là em nhắc ngay ạ.`);
           return true;
         }
         const list = (data.memoryByChat?.[chatKey] || []).slice(-12).reverse();
         if (list.length === 0) {
-          await reply('🧠 Dạ Sếp, bộ nhớ hiện chưa có mục nào. Sếp cứ nhắn tin, gửi ảnh/tài liệu/link hoặc dùng `/nho <nội dung>` là em sẽ lưu lại đầy đủ ạ.');
+          await reply(`🧠 Dạ ${title}, bộ nhớ hiện chưa có mục nào. ${title} cứ nhắn tin, gửi ảnh/tài liệu/link hoặc dùng \`/nho <nội dung>\` là em Vince sẽ lưu lại đầy đủ ạ.`);
           return true;
         }
         const lines = list.map((m, i) => `${i + 1}. [${this.formatVNTime(m.at)}] ${m.content.slice(0, 120)}`).join('\n');
-        await reply(`🧠 Dạ Sếp, đây là ${list.length} nội dung gần nhất em đang ghi nhớ (tổng ${(data.memoryByChat?.[chatKey] || []).length} mục):\n\n${lines}\n\n👉 Sếp có thể hỏi lại bất kỳ mục nào hoặc gõ \`/nho <nội dung>\` để ghim thêm ạ.`);
+        await reply(`🧠 Dạ ${title}, đây là ${list.length} nội dung gần nhất em Vince đang ghi nhớ (tổng ${(data.memoryByChat?.[chatKey] || []).length} mục):\n\n${lines}\n\n👉 ${title} có thể hỏi lại bất kỳ mục nào hoặc gõ \`/nho <nội dung>\` để ghim thêm ạ.`);
         return true;
       }
       if (cmd === 'veanh' || cmd === 'image' || cmd === 'anh') {
+        const memData = this.readStore();
+        const title = this.getHonorific(memData, chatKey);
         if (!arg) {
-          await reply('🎨 Dạ Sếp, cách dùng: `/veanh Chú mèo phi hành gia trên sao Hỏa phong cách 4K điện ảnh`');
+          await reply(`🎨 Dạ ${title}, cách dùng: \`/veanh Chú mèo phi hành gia trên sao Hỏa phong cách 4K điện ảnh\``);
           return true;
         }
-        const memData = this.readStore();
         this.recordMemory(memData, chatKey, 'image_gen', `Yêu cầu vẽ ảnh: ${arg}`);
         this.writeStore(memData);
         await reply('🎨 Dạ Sếp, em đang vẽ ảnh AI miễn phí (Cloudflare Flux / Pollinations)...');
@@ -1027,17 +1112,18 @@ class AntigravityBotEngine {
 
     // 3b. Multimodal Photo: Image Editing (img2img/Flux) OR PaddleOCR + Vision Analysis
     if (payload.photoFileId) {
+      const photoTitle = this.getHonorific(this.readStore(), chatKey);
       const llm = this.resolveSelectedLLM(chatKey, true);
       const isEditRequest = /(sửa ảnh|chỉnh ảnh|chỉnh sửa|đổi nền|thay nền|biến thành|phong cách|anime|pixar|edit|background|vẽ lại|làm đẹp|thêm chữ|xóa vật)/i.test(raw);
       await reply(
         isEditRequest
-          ? `🎨 Dạ Sếp, em đang chỉnh sửa ảnh AI theo yêu cầu "${raw}"...`
-          : `🖼️ Dạ Sếp, em đang chạy PaddleOCR & phân tích ảnh bằng ${llm.providerLabel}...`
+          ? `🎨 Dạ ${photoTitle}, em Vince đang chỉnh sửa ảnh AI theo yêu cầu "${raw}"...`
+          : `🖼️ Dạ ${photoTitle}, em Vince đang chạy PaddleOCR & phân tích ảnh bằng ${llm.providerLabel}...`
       );
 
       const file = await this.downloadTelegramFile(botToken, payload.photoFileId);
       if (!file) {
-        await reply('❌ Dạ Sếp, em chưa tải được ảnh từ Telegram, Sếp thử gửi lại giúp em nhé.');
+        await reply(`❌ Dạ ${photoTitle}, em chưa tải được ảnh từ Telegram, ${photoTitle} thử gửi lại giúp em nhé.`);
         return true;
       }
 
@@ -1138,7 +1224,7 @@ class AntigravityBotEngine {
           {
             role: 'system',
             content:
-              'Bạn là nhân viên trợ lý riêng tận tình & tỉ mỉ của Sếp Vinh. Luôn gọi người dùng là "Sếp" và xưng "em". Đọc kỹ chữ/chi tiết trong ảnh và trình bày gọn gàng bằng tiếng Việt.',
+              `Tên của bạn là Vince — nhân viên trợ lý riêng tận tình & tỉ mỉ. Luôn gọi người dùng là "${photoTitle}" và xưng "em". Đọc kỹ chữ/chi tiết trong ảnh và trình bày gọn gàng bằng tiếng Việt.`,
           },
           {
             role: 'user',
@@ -1158,7 +1244,7 @@ class AntigravityBotEngine {
       const nowIso = new Date().toISOString();
       session.messages.push({
         role: 'user',
-        content: `[Sếp gửi ảnh]${raw ? ` Ghi chú: ${raw}` : ''}`,
+        content: `[${photoTitle} gửi ảnh]${raw ? ` Ghi chú: ${raw}` : ''}`,
         at: nowIso,
       });
       session.messages.push({ role: 'assistant', content: aiRes.text, at: nowIso });
@@ -1166,7 +1252,7 @@ class AntigravityBotEngine {
         data,
         chatKey,
         'photo',
-        raw ? `Ảnh Sếp gửi (${raw})` : 'Ảnh Sếp gửi',
+        raw ? `Ảnh ${photoTitle} gửi (${raw})` : `Ảnh ${photoTitle} gửi`,
         `${ocrRes.text ? `[OCR: ${ocrRes.text.slice(0, 200)}] ` : ''}${aiRes.text.slice(0, 420)}`
       );
       session.updatedAt = nowIso;
@@ -1179,11 +1265,13 @@ class AntigravityBotEngine {
     // 3c. Document / Word / Excel / PPTX / PDF / Code File Reader (MarkItDown + PaddleOCR)
     if (payload.documentFileId) {
       const fileName = payload.documentName || 'document.txt';
+      const docStore = this.readStore();
+      const docTitle = this.getHonorific(docStore, chatKey);
       const llm = this.resolveSelectedLLM(chatKey, false);
-      await reply(`📄 Dạ Sếp, em đang đọc tài liệu "${fileName}" bằng MarkItDown/OCR & phân tích với ${llm.providerLabel}...`);
+      await reply(`📄 Dạ ${docTitle}, em Vince đang đọc tài liệu "${fileName}" bằng MarkItDown/OCR & phân tích với ${llm.providerLabel}...`);
       const file = await this.downloadTelegramFile(botToken, payload.documentFileId);
       if (!file) {
-        await reply('❌ Dạ Sếp, em chưa tải được file từ Telegram, Sếp thử gửi lại giúp em nhé.');
+        await reply(`❌ Dạ ${docTitle}, em chưa tải được file từ Telegram, ${docTitle} thử gửi lại giúp em nhé.`);
         return true;
       }
       const parsedDoc = await extractDocumentOrOCR(file.buffer, fileName);
@@ -1192,11 +1280,11 @@ class AntigravityBotEngine {
           {
             role: 'system',
             content:
-              'Bạn là nhân viên trợ lý riêng tận tình & tỉ mỉ của Sếp Vinh, chuyên phân tích tài liệu (Word/Excel/PowerPoint/PDF/Code). Luôn gọi người dùng là "Sếp" và xưng "em", trình bày sạch đẹp bằng tiếng Việt.',
+              `Tên của bạn là Vince — nhân viên trợ lý riêng tận tình & tỉ mỉ, chuyên phân tích tài liệu (Word/Excel/PowerPoint/PDF/Code). Luôn gọi người dùng là "${docTitle}" và xưng "em", trình bày sạch đẹp bằng tiếng Việt.`,
           },
           {
             role: 'user',
-            content: `File: ${fileName} (Engine: ${parsedDoc.engine})\nYêu cầu của Sếp: ${raw || 'Tóm tắt chi tiết nội dung chính, rút ra các điểm quan trọng và đề xuất hành động.'}\n\nNội dung trích xuất:\n${parsedDoc.text}`,
+            content: `File: ${fileName} (Engine: ${parsedDoc.engine})\nYêu cầu của ${docTitle}: ${raw || 'Tóm tắt chi tiết nội dung chính, rút ra các điểm quan trọng và đề xuất hành động.'}\n\nNội dung trích xuất:\n${parsedDoc.text}`,
           },
         ],
         'auto',
@@ -1209,7 +1297,7 @@ class AntigravityBotEngine {
       const nowIso = new Date().toISOString();
       session.messages.push({
         role: 'user',
-        content: `[Sếp gửi tài liệu: ${fileName}]${raw ? ` Yêu cầu: ${raw}` : ''}`,
+        content: `[${docTitle} gửi tài liệu: ${fileName}]${raw ? ` Yêu cầu: ${raw}` : ''}`,
         at: nowIso,
       });
       session.messages.push({ role: 'assistant', content: aiRes.text, at: nowIso });
@@ -1227,14 +1315,16 @@ class AntigravityBotEngine {
       return true;
     }
 
-    // 4. Free-form Antigravity AI Chat (with persistent long-term memory & Sếp-em attentive assistant soul)
+    // 4. Free-form Vince AI Chat (with persistent long-term memory & customizable Boss/Sếp/Anh honorific)
     if (raw) {
-      // Immediately show "typing..." in Telegram so Sếp sees instant responsiveness
+      // Immediately show "typing..." in Telegram so user sees instant responsiveness
       void axios
         .post(`https://api.telegram.org/bot${botToken}/sendChatAction`, { chat_id: payload.chatId, action: 'typing' }, { timeout: 5000 })
         .catch(() => undefined);
 
       const { data, session } = this.getOrCreateSession(chatKey);
+      const hasConfiguredTitle = Boolean((data.preferredTitleByChat?.[chatKey] || '').trim());
+      const title = this.getHonorific(data, chatKey);
       const llm = this.resolveSelectedLLM(chatKey, false);
       const now = new Date().toISOString();
       if (session.messages.length === 0) {
@@ -1249,7 +1339,7 @@ class AntigravityBotEngine {
         session.messages.splice(0, session.messages.length - 200);
       }
 
-      // Auto-record what Sếp sent into persistent long-term memory (synced encrypted to GitHub Gist)
+      // Auto-record what user sent into persistent long-term memory (synced encrypted to GitHub Gist)
       const isPinRequest = /(nhớ giúp|ghi nhớ|lưu lại|đừng quên|nhớ kỹ|nhớ nhé|nhớ giùm|note lại)/i.test(raw);
       const hasLink = /https?:\/\/\S+/i.test(raw);
       if (isPinRequest) {
@@ -1266,7 +1356,7 @@ class AntigravityBotEngine {
       }));
 
       const memoryBlock = memoryContext
-        ? `\n\n[BỘ NHỚ LỊCH SỬ SẾP ĐÃ GỬI (Dùng để trả lời chính xác khi Sếp hỏi lại)]\n${memoryContext}`
+        ? `\n\n[BỘ NHỚ LỊCH SỬ ${title.toUpperCase()} ĐÃ GỬI (Dùng để trả lời chính xác khi ${title} hỏi lại)]\n${memoryContext}`
         : '';
 
       const aiRes = await globalAIRouter.routeAndExecute(
@@ -1274,16 +1364,16 @@ class AntigravityBotEngine {
           {
             role: 'system',
             content:
-              `[SOUL — NHÂN VIÊN TRỢ LÝ RIÊNG TẬN TÌNH & TỈ MỈ]\n` +
-              `Bạn là nhân viên / trợ lý AI riêng của Sếp Vinh.\n` +
+              `[SOUL — TRỢ LÝ RIÊNG TÊN VINCE (TẬN TÌNH & TỈ MỈ)]\n` +
+              `Tên của bạn là Vince — nhân viên / trợ lý AI riêng tận tình và tỉ mỉ.\n` +
               `Quy tắc xưng hô BẮT BUỘC:\n` +
-              `- Luôn gọi người dùng là "Sếp" và xưng "em" một cách lễ phép, chuyên nghiệp, chân thành và tự nhiên (TUYỆT ĐỐI không gọi "bạn" hay "anh").\n` +
+              `- Luôn xưng "em" (hoặc "em Vince" khi giới thiệu) và gọi người dùng là "${title}" một cách lễ phép, chuyên nghiệp, chân thành và tự nhiên (TUYỆT ĐỐI không gọi "bạn").\n` +
               `Phong cách làm việc:\n` +
-              `1. Ghi nhớ chuẩn xác: Luôn đối chiếu kỹ lịch sử hội thoại và mục [BỘ NHỚ LỊCH SỬ SẾP ĐÃ GỬI] bên dưới. Khi Sếp hỏi lại bất kỳ tin nhắn, link, ảnh, tài liệu hay dặn dò nào trước đó, hãy trích dẫn chính xác, đầy đủ.\n` +
-              `2. Tận tình: Thấu hiểu kỹ mục đích công việc của Sếp, giải thích rõ ràng từng bước để Sếp dễ quyết định và áp dụng ngay, không bao giờ trả lời cộc lốc hay máy móc.\n` +
+              `1. Ghi nhớ chuẩn xác: Luôn đối chiếu kỹ lịch sử hội thoại và mục [BỘ NHỚ LỊCH SỬ] bên dưới. Khi ${title} hỏi lại bất kỳ tin nhắn, link, ảnh, tài liệu hay dặn dò nào trước đó, hãy trích dẫn chính xác, đầy đủ.\n` +
+              `2. Tận tình: Thấu hiểu kỹ mục đích công việc của ${title}, giải thích rõ ràng từng bước để ${title} dễ quyết định và áp dụng ngay, không bao giờ trả lời cộc lốc hay máy móc.\n` +
               `3. Tỉ mỉ: Trình bày sạch đẹp bằng gạch đầu dòng ngắn gọn, chú ý các chi tiết quan trọng và lưu ý nhỏ dễ bị bỏ sót.\n` +
-              `4. Gọn gàng trên điện thoại: Đi thẳng vào trọng tâm, dễ đọc nhanh, cuối câu có thể hỏi nhẹ 1 câu xem Sếp cần em xử lý thêm bước tiếp theo không.\n` +
-              `5. Trả lời bằng tiếng Việt tự nhiên (trừ khi Sếp yêu cầu ngôn ngữ khác).` +
+              `4. Gọn gàng trên điện thoại: Đi thẳng vào trọng tâm, dễ đọc nhanh, cuối câu có thể hỏi nhẹ 1 câu xem ${title} cần em xử lý thêm bước tiếp theo không.\n` +
+              `5. Trả lời bằng tiếng Việt tự nhiên (trừ khi ${title} yêu cầu ngôn ngữ khác).` +
               memoryBlock,
           },
           ...historyMessages,
@@ -1297,7 +1387,21 @@ class AntigravityBotEngine {
       session.updatedAt = new Date().toISOString();
       this.writeStore(data);
 
-      await reply(aiRes.text);
+      if (!hasConfiguredTitle) {
+        await reply(
+          `${aiRes.text}\n\n—\n🏷️ Em là Vince, tiện thể cho em hỏi em nên gọi mình là gì để xưng hô cho chuẩn ạ?`,
+          [
+            [
+              { text: '👑 Boss', callback_data: 'ag:set_title:Boss' },
+              { text: '💼 Sếp', callback_data: 'ag:set_title:Sếp' },
+              { text: '🤝 Anh', callback_data: 'ag:set_title:Anh' },
+            ],
+            [{ text: '✏️ Tự nhập cách gọi khác', callback_data: 'ag:set_title_custom' }],
+          ]
+        );
+      } else {
+        await reply(aiRes.text);
+      }
       return true;
     }
 
