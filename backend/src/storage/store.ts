@@ -191,11 +191,7 @@ export class WorkflowStore {
       }
     }
 
-    // Auto-ensure Shopee Affiliate & Multi-Stream MMO project is available on frontend
-    this.ensureShopeeMMOProject();
-    // Auto-ensure Video AI (Google Veo 3 Studio Pro) & YouTube-to-TikTok Ads project is available on frontend
-    this.ensureVideoAIStudioProject();
-    // Auto-ensure dedicated Multimodal Super Chatbot project (Antigravity + OpenCode + MarkItDown + PaddleOCR)
+    // Keep ONLY the dedicated Multimodal Super Chatbot project on startup (user requested clean workspace)
     this.ensureSuperChatbotProject();
 
     // Auto-migrate ALL workflows from blocked Gemini API to AGY Agent (OrcaRouter Free)
