@@ -20,6 +20,11 @@ import {
   createVideoAIStudioProject,
   createVideoAIStudioWorkflows,
 } from './video-ai-seed.js';
+import {
+  SUPER_CHATBOT_PROJECT_ID,
+  createSuperChatbotProject,
+  createSuperChatbotWorkflow,
+} from './super-chatbot-seed.js';
 
 export class WorkflowStore {
   private dataDir: string;
@@ -190,6 +195,8 @@ export class WorkflowStore {
     this.ensureShopeeMMOProject();
     // Auto-ensure Video AI (Google Veo 3 Studio Pro) & YouTube-to-TikTok Ads project is available on frontend
     this.ensureVideoAIStudioProject();
+    // Auto-ensure dedicated Multimodal Super Chatbot project (Antigravity + OpenCode + MarkItDown + PaddleOCR)
+    this.ensureSuperChatbotProject();
 
     // Auto-migrate ALL workflows from blocked Gemini API to AGY Agent (OrcaRouter Free)
     let migratedAny = false;
@@ -308,6 +315,32 @@ export class WorkflowStore {
     return {
       project,
       workflows: this.getWorkflowsByProject(VIDEO_AI_PROJECT_ID),
+    };
+  }
+
+  ensureSuperChatbotProject(): { project: IProject; workflows: IWorkflow[] } {
+    let project = this.projects.get(SUPER_CHATBOT_PROJECT_ID);
+    let dirtyProjects = false;
+    let dirtyWorkflows = false;
+
+    if (!project) {
+      project = createSuperChatbotProject();
+      this.projects.set(project.id, project);
+      dirtyProjects = true;
+    }
+
+    const desired = createSuperChatbotWorkflow();
+    if (!this.workflows.has(desired.id)) {
+      this.workflows.set(desired.id, desired);
+      dirtyWorkflows = true;
+    }
+
+    if (dirtyProjects) this.saveProjects();
+    if (dirtyWorkflows) this.saveWorkflows();
+
+    return {
+      project,
+      workflows: this.getWorkflowsByProject(SUPER_CHATBOT_PROJECT_ID),
     };
   }
 
