@@ -130,17 +130,6 @@ export const N8nWorkflowHeader: React.FC<N8nWorkflowHeaderProps> = ({
 
       {/* Right: Publish button & Test Workflow */}
       <div className="flex items-center space-x-2">
-        {onOpenVault && (
-          <button
-            onClick={onOpenVault}
-            title="Xem Kho Link Shopee Affiliate & Báo cáo Doanh Thu MMO"
-            className="flex items-center space-x-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-xs font-semibold text-emerald-200 transition-all cursor-pointer"
-          >
-            <TrendingUp className="w-3.5 h-3.5 text-emerald-300" />
-            <span>Doanh thu</span>
-          </button>
-        )}
-
         {onOpenAccounts && (
           <button
             onClick={onOpenAccounts}

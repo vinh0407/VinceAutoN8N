@@ -451,35 +451,18 @@ class AntigravityBotEngine {
     };
 
     const showMainMenu = async () => {
-      const { data, session } = this.getOrCreateSession(chatKey);
-      const repo = data.activeRepoByChat[chatKey] || session.projectRepo || DEFAULT_REPO;
+      const { session } = this.getOrCreateSession(chatKey);
       const llm = this.resolveSelectedLLM(chatKey);
-      const ghConnected = Boolean(this.getGitHubToken());
       await reply(
-        `🚀 ANTIGRAVITY MOBILE — @VinceUng_bot (24/7 Cloud)\n` +
-          `━━━━━━━━━━━━━━━━━━━━\n` +
-          `🤖 AI đang dùng: ${llm.providerLabel}\n` +
-          `📁 Project đang chọn: ${repo}\n` +
-          `💬 Phiên chat hiện tại: ${session.title} (${session.messages.length} tin)\n` +
-          `☁️ Sửa code & Commit khi tắt máy: ${ghConnected ? '🟢 Đã kết nối GitHub' : '⚪ Cần thêm GITHUB_TOKEN trên Render'}\n\n` +
-          `💡 Hỗ trợ: Chat Code • Gửi Ảnh (Vision) • Gửi PDF/Tài liệu • /veanh (Tạo ảnh AI) • /editcode (Commit GitHub)`,
+        `🤖 Antigravity Chatbot\n` +
+          `• AI: ${llm.providerLabel}\n` +
+          `• Phiên: ${session.title} (${session.messages.length} tin)`,
         [
-          [{ text: '🚀 Mở App Antigravity (thu.dvc75@gmail.com)', url: ANTIGRAVITY_REMOTE_URL }],
+          [{ text: '🚀 Mở Antigravity', url: ANTIGRAVITY_REMOTE_URL }],
           [
-            { text: '🤖 Đổi Provider / Model', callback_data: 'ag:providers' },
-            { text: '📁 Chọn Project / Repo', callback_data: 'ag:projects' },
-          ],
-          [
-            { text: '💬 Lịch sử Chat', callback_data: 'ag:history' },
-            { text: '📂 Duyệt File Code', callback_data: 'ag:files:' },
-          ],
-          [
-            { text: '✏️ Sửa Code & Commit', callback_data: 'ag:edit_hint' },
-            { text: '✨ Tạo File Mới', callback_data: 'ag:create_hint' },
-          ],
-          [
-            { text: '🆕 Phiên Chat Mới', callback_data: 'ag:newchat' },
-            { text: '⚙️ Workflows VinceAuto', callback_data: 'ag:workflows' },
+            { text: '⚡ Chế độ AI', callback_data: 'ag:providers' },
+            { text: '💬 Lịch sử', callback_data: 'ag:history' },
+            { text: '🆕 Mới', callback_data: 'ag:newchat' },
           ],
         ]
       );
@@ -985,10 +968,7 @@ class AntigravityBotEngine {
         llm.explicitProvider,
         { baseUrl: llm.baseUrl, apiKey: llm.apiKey, model: llm.model, temperature: 0.25 }
       );
-      await reply(
-        `🖼️ [${llm.providerLabel}${ocrRes.engine === 'paddleocr' ? ' + PaddleOCR' : ''}]\n\n${aiRes.text}`,
-        [[{ text: '🤖 Đổi Model', callback_data: 'ag:providers' }, { text: '🏠 Menu chính', callback_data: 'ag:menu' }]]
-      );
+      await reply(`🖼️ ${aiRes.text}`);
       return true;
     }
 
@@ -1018,9 +998,7 @@ class AntigravityBotEngine {
         llm.explicitProvider,
         { baseUrl: llm.baseUrl, apiKey: llm.apiKey, model: llm.model, temperature: 0.25 }
       );
-      await reply(`📄 [${fileName} • ${parsedDoc.engine.toUpperCase()} • ${llm.providerLabel}]\n\n${aiRes.text}`, [
-        [{ text: '🤖 Đổi Model', callback_data: 'ag:providers' }, { text: '🏠 Menu chính', callback_data: 'ag:menu' }],
-      ]);
+      await reply(`📄 [${fileName}]\n\n${aiRes.text}`);
       return true;
     }
 
@@ -1060,13 +1038,7 @@ class AntigravityBotEngine {
       session.updatedAt = new Date().toISOString();
       this.writeStore(data);
 
-      await reply(aiRes.text, [
-        [
-          { text: '🤖 Model', callback_data: 'ag:providers' },
-          { text: '📁 Project', callback_data: 'ag:projects' },
-          { text: '💬 Lịch sử', callback_data: 'ag:history' },
-        ],
-      ]);
+      await reply(aiRes.text);
       return true;
     }
 
