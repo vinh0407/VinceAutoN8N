@@ -148,10 +148,20 @@ async function resolveYtDlpBin(): Promise<string> {
 }
 
 async function tryYtDlpDownload(url: string, outPath: string): Promise<{ ok: boolean; error?: string }> {
-  try {
-    const bin = await resolveYtDlpBin();
-    const ffmpeg = getFfmpegBin();
-    const args = [
+  const bin = await resolveYtDlpBin();
+  const ffmpeg = getFfmpegBin();
+  const creds = globalWorkflowStore.getCredentials() || {};
+  const cookiesB64 = String(creds.YOUTUBE_COOKIES_B64 || process.env.YOUTUBE_COOKIES_B64 || '').trim();
+  let cookiePath = '';
+  if (cookiesB64) {
+    cookiePath = path.join(globalWorkflowStore.getDataDir(), 'bin', 'yt_cookies.txt');
+    if (!fs.existsSync(path.dirname(cookiePath))) fs.mkdirSync(path.dirname(cookiePath), { recursive: true });
+    fs.writeFileSync(cookiePath, Buffer.from(cookiesB64, 'base64'));
+  }
+
+  // Try progressive 360p/480p MP4 first (lightweight for Render Free 512MB RAM), then best <=720p, then any best
+  const attempts: string[][] = [
+    [
       '--no-playlist',
       '--no-warnings',
       '--no-check-certificates',
@@ -162,31 +172,48 @@ async function tryYtDlpDownload(url: string, outPath: string): Promise<{ ok: boo
       '--ffmpeg-location',
       ffmpeg,
       '-f',
-      'bestvideo[height<=720]+bestaudio/best[height<=720]/best',
+      '18/best[height<=480][ext=mp4]/bestvideo[height<=480]+bestaudio/best[height<=720]/best',
       '--merge-output-format',
       'mp4',
-      '-o',
-      outPath,
-    ];
+    ],
+    [
+      '--no-playlist',
+      '--no-warnings',
+      '--no-check-certificates',
+      '--js-runtimes',
+      'node',
+      '--remote-components',
+      'ejs:github',
+      '--extractor-args',
+      'youtube:player_client=tv_simply,web_safari,mweb',
+      '--ffmpeg-location',
+      ffmpeg,
+      '-f',
+      'best[height<=720]/best',
+      '--merge-output-format',
+      'mp4',
+    ],
+  ];
 
-    // Optional YouTube cookies (base64 Netscape cookies.txt) for datacenter IPs on Render
-    const creds = globalWorkflowStore.getCredentials() || {};
-    const cookiesB64 = String(creds.YOUTUBE_COOKIES_B64 || process.env.YOUTUBE_COOKIES_B64 || '').trim();
-    if (cookiesB64) {
-      const cookiePath = path.join(globalWorkflowStore.getDataDir(), 'bin', 'yt_cookies.txt');
-      if (!fs.existsSync(path.dirname(cookiePath))) fs.mkdirSync(path.dirname(cookiePath), { recursive: true });
-      fs.writeFileSync(cookiePath, Buffer.from(cookiesB64, 'base64'));
-      args.push('--cookies', cookiePath);
+  let lastErr = '';
+  for (const baseArgs of attempts) {
+    const args = [...baseArgs];
+    if (cookiePath) args.push('--cookies', cookiePath);
+    args.push('-o', outPath, url);
+    try {
+      await execFileAsync(bin, args, { timeout: 300000 });
+      if (fs.existsSync(outPath) && fs.statSync(outPath).size > 10_000) {
+        return { ok: true };
+      }
+    } catch (err: any) {
+      lastErr = String(err?.stderr || err?.message || '').trim().slice(0, 260);
     }
-
-    args.push(url);
-    await execFileAsync(bin, args, { timeout: 300000 });
-    const ok = fs.existsSync(outPath) && fs.statSync(outPath).size > 10_000;
-    return { ok };
-  } catch (err: any) {
-    const msg = String(err?.stderr || err?.message || '').trim().slice(0, 260);
-    return { ok: false, error: msg };
   }
+
+  if (!cookiePath && /youtube\.com|youtu\.be/i.test(url)) {
+    lastErr += ' | Lưu ý: Render chưa có YOUTUBE_COOKIES_B64 nên YouTube ẩn luồng MP4 trên IP Datacenter.';
+  }
+  return { ok: false, error: lastErr };
 }
 
 /**
