@@ -1429,6 +1429,7 @@ export async function processFullVideoInChapters(options: {
   orientation: VideoOrientation;
   targetPlatform: VideoTargetPlatform;
   chapterSeconds?: number; // default 150s (2.5 minutes — right in 2-3 min range!)
+  maxSourceSeconds?: number; // 0/undefined = FULL entire video; >0 = process only first N seconds
   ttsEngine?: TtsEnginePreference;
   ttsVoice?: string; // 'random' picks 1 random voice from KorvaTTS 10 voices
   addVietsub?: boolean;
@@ -1444,7 +1445,11 @@ export async function processFullVideoInChapters(options: {
   const ffmpeg = getFfmpegBin();
   const dir = getMediaWorkDir();
   const stamp = Date.now();
-  const totalDurationSec = (await probeDurationSec(options.sourceVideoPath)) || 60;
+  const rawTotalSec = (await probeDurationSec(options.sourceVideoPath)) || 60;
+  const totalDurationSec =
+    options.maxSourceSeconds && options.maxSourceSeconds > 0
+      ? Math.min(rawTotalSec, options.maxSourceSeconds)
+      : rawTotalSec;
   const chapterSec = Math.max(45, Number(options.chapterSeconds || 150)); // default 150s = 2m30s
   const totalChapters = Math.max(1, Math.ceil(totalDurationSec / chapterSec));
 
