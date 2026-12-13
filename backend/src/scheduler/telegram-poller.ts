@@ -114,18 +114,27 @@ export class TelegramPollingManager {
 
     // Also auto-listen on all configured dedicated MMO & Video AI bots (4-bot architecture)
     const creds = globalWorkflowStore.getCredentials() || {};
-    const dedicatedEnvKeys = [
-      'ANTIGRAVITY_BOT_TOKEN',
-      'CHINA_VIDEO_BOT_TOKEN',
-      'SHOPEE_TELEGRAM_BOT_TOKEN',
-      'FLASH_SALE_TELEGRAM_BOT_TOKEN',
-      'VIDEO_AI_TELEGRAM_BOT_TOKEN',
-      'MMO_ADMIN_TELEGRAM_BOT_TOKEN',
-    ];
-    for (const envKey of dedicatedEnvKeys) {
-      const tok = String(creds[envKey] || process.env[envKey] || '').trim();
-      if (tok && tok.includes(':') && !wanted.has(tok)) {
-        wanted.set(tok, []);
+    const onlyKeysRaw = String(process.env.LOCAL_ONLY_BOT_KEYS || '').trim();
+    if (onlyKeysRaw) {
+      wanted.clear();
+      for (const k of onlyKeysRaw.split(',').map((s) => s.trim()).filter(Boolean)) {
+        const tok = String(creds[k] || process.env[k] || '').trim();
+        if (tok && tok.includes(':')) wanted.set(tok, []);
+      }
+    } else {
+      const dedicatedEnvKeys = [
+        'ANTIGRAVITY_BOT_TOKEN',
+        'CHINA_VIDEO_BOT_TOKEN',
+        'SHOPEE_TELEGRAM_BOT_TOKEN',
+        'FLASH_SALE_TELEGRAM_BOT_TOKEN',
+        'VIDEO_AI_TELEGRAM_BOT_TOKEN',
+        'MMO_ADMIN_TELEGRAM_BOT_TOKEN',
+      ];
+      for (const envKey of dedicatedEnvKeys) {
+        const tok = String(creds[envKey] || process.env[envKey] || '').trim();
+        if (tok && tok.includes(':') && !wanted.has(tok)) {
+          wanted.set(tok, []);
+        }
       }
     }
 

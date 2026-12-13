@@ -535,6 +535,12 @@ export async function downloadVideoNoWatermark(url: string): Promise<IDownloaded
       if (y.error) lastErr = y.error;
     }
   } else if (platform === 'youtube') {
+    try {
+      const oembed = await axios.get('https://www.youtube.com/oembed', { params: { url, format: 'json' }, timeout: 6000 });
+      if (oembed.data?.title) title = String(oembed.data.title).trim();
+    } catch {
+      // ignore oEmbed failure
+    }
     const y = await tryYtDlpDownload(url, filePath);
     ok = y.ok;
     if (y.error) lastErr = y.error;
