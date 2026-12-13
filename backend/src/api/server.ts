@@ -16,6 +16,7 @@ import { SelfHealingEngine } from '../ai/self-healing.js';
 import { globalAIRouter } from '../ai/router.js';
 import { globalCronScheduler } from '../scheduler/cron-manager.js';
 import { globalTelegramPoller } from '../scheduler/telegram-poller.js';
+import { globalAntigravityBot } from '../scheduler/antigravity-bot.js';
 import { globalCloudBackup } from '../storage/cloud-backup.js';
 import {
   getAuthStatus,
@@ -47,6 +48,37 @@ export function createServer() {
 
   app.get('/ping', (req, res) => {
     res.status(200).send('pong');
+  });
+
+  // Google Gemini Pro / Google Flow Local Playwright Bridge endpoints (key-authenticated)
+  const verifyStudioBridgeKey = (req: express.Request): boolean => {
+    const provided = String(req.headers['x-bridge-key'] || req.query.key || '').trim();
+    if (!provided) return false;
+    const creds = globalWorkflowStore.getCredentials() || {};
+    const explicitSecret = String(process.env.STUDIO_BRIDGE_SECRET || creds.STUDIO_BRIDGE_SECRET || '').trim();
+    const botToken = String(process.env.ANTIGRAVITY_BOT_TOKEN || creds.ANTIGRAVITY_BOT_TOKEN || '').trim();
+    const derivedKey = botToken ? botToken.slice(-16) : '';
+    return Boolean((explicitSecret && provided === explicitSecret) || (derivedKey && provided === derivedKey));
+  };
+
+  app.get('/api/studio/status', (req, res) => {
+    if (!verifyStudioBridgeKey(req)) return res.status(401).json({ success: false, error: 'Unauthorized bridge key' });
+    res.json({ success: true, ...globalAntigravityBot.getStudioBridgeStatus() });
+  });
+
+  app.post('/api/studio/jobs/claim', (req, res) => {
+    if (!verifyStudioBridgeKey(req)) return res.status(401).json({ success: false, error: 'Unauthorized bridge key' });
+    const email = typeof req.body?.email === 'string' ? req.body.email : undefined;
+    const result = globalAntigravityBot.heartbeatAndClaimStudioJob(email);
+    res.json({ success: true, ...result });
+  });
+
+  app.post('/api/studio/jobs/:id/complete', (req, res) => {
+    if (!verifyStudioBridgeKey(req)) return res.status(401).json({ success: false, error: 'Unauthorized bridge key' });
+    const ok = Boolean(req.body?.ok);
+    const error = typeof req.body?.error === 'string' ? req.body.error : undefined;
+    const job = globalAntigravityBot.completeStudioJob(req.params.id, ok, error);
+    res.json({ success: Boolean(job), job });
   });
 
   // Private Single-Account Auth endpoints

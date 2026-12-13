@@ -109,8 +109,87 @@ const GEMINI_PRO_URL = `https://accounts.google.com/AccountChooser?Email=${encod
 const GOOGLE_FLOW_URL = `https://accounts.google.com/AccountChooser?Email=${encodeURIComponent(GOOGLE_PRIMARY_EMAIL)}&continue=${encodeURIComponent('https://labs.google/fx/tools/flow')}`;
 const GOOGLE_WHISK_URL = `https://accounts.google.com/AccountChooser?Email=${encodeURIComponent(GOOGLE_PRIMARY_EMAIL)}&continue=${encodeURIComponent('https://labs.google/fx/tools/whisk')}`;
 
+export interface IStudioJob {
+  id: string;
+  kind: 'gemini_image' | 'flow_video';
+  chatId: string;
+  prompt: string;
+  rawIdea: string;
+  email: string;
+  status: 'queued' | 'processing' | 'completed' | 'failed';
+  createdAt: string;
+  updatedAt: string;
+  error?: string;
+}
+
 class AntigravityBotEngine {
   private pendingInput = new Map<string, { type: 'editcode' | 'createfile' | 'set_title' | 'studio_image' | 'studio_video'; expiresAt: number }>();
+  private studioJobs: IStudioJob[] = [];
+  private lastBridgeHeartbeatAt = 0;
+  private bridgeEmail = GOOGLE_PRIMARY_EMAIL;
+
+  isStudioBridgeOnline(): boolean {
+    return Date.now() - this.lastBridgeHeartbeatAt < 35_000;
+  }
+
+  getStudioBridgeStatus() {
+    const online = this.isStudioBridgeOnline();
+    return {
+      online,
+      email: this.bridgeEmail,
+      queued: this.studioJobs.filter((j) => j.status === 'queued').length,
+      processing: this.studioJobs.filter((j) => j.status === 'processing').length,
+      lastSeenAgoSec: this.lastBridgeHeartbeatAt ? Math.round((Date.now() - this.lastBridgeHeartbeatAt) / 1000) : null,
+    };
+  }
+
+  enqueueStudioJob(kind: IStudioJob['kind'], chatId: string, prompt: string, rawIdea: string): IStudioJob {
+    const now = new Date().toISOString();
+    const job: IStudioJob = {
+      id: `st_${uuidv4().slice(0, 8)}`,
+      kind,
+      chatId,
+      prompt: prompt.slice(0, 1200),
+      rawIdea: rawIdea.slice(0, 400),
+      email: GOOGLE_PRIMARY_EMAIL,
+      status: 'queued',
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.studioJobs.push(job);
+    if (this.studioJobs.length > 50) {
+      this.studioJobs.splice(0, this.studioJobs.length - 50);
+    }
+    return job;
+  }
+
+  heartbeatAndClaimStudioJob(email?: string): { online: boolean; job: IStudioJob | null } {
+    this.lastBridgeHeartbeatAt = Date.now();
+    if (email && email.trim()) this.bridgeEmail = email.trim();
+    // Auto-release stale processing jobs (> 6 minutes)
+    const staleCutoff = Date.now() - 6 * 60 * 1000;
+    for (const j of this.studioJobs) {
+      if (j.status === 'processing' && new Date(j.updatedAt).getTime() < staleCutoff) {
+        j.status = 'failed';
+        j.error = 'Timeout (>6m)';
+      }
+    }
+    const next = this.studioJobs.find((j) => j.status === 'queued') || null;
+    if (next) {
+      next.status = 'processing';
+      next.updatedAt = new Date().toISOString();
+    }
+    return { online: true, job: next };
+  }
+
+  completeStudioJob(id: string, ok: boolean, error?: string): IStudioJob | null {
+    const job = this.studioJobs.find((j) => j.id === id) || null;
+    if (!job) return null;
+    job.status = ok ? 'completed' : 'failed';
+    job.updatedAt = new Date().toISOString();
+    if (error) job.error = error.slice(0, 400);
+    return job;
+  }
 
   private getHonorific(data: IAntigravityStoreData, chatKey: string): string {
     return (data.preferredTitleByChat?.[chatKey] || '').trim() || 'Sếp';
@@ -654,17 +733,22 @@ class AntigravityBotEngine {
     const showMediaStudioMenu = async () => {
       const data = this.readStore();
       const title = this.getHonorific(data, chatKey);
+      const bridge = this.getStudioBridgeStatus();
+      const bridgeLine = bridge.online
+        ? `🟢 Cầu nối Gemini Pro & Flow (${bridge.email}): ĐANG ONLINE — Tự động render ảnh & video thật gửi về Telegram!`
+        : `⚪ Cầu nối máy tính (${GOOGLE_PRIMARY_EMAIL}): Đang tắt — Chạy file start-google-studio-bridge.bat trên máy để bot tự render thật bằng Gemini Pro / Google Flow!`;
       await reply(
         `🎬 STUDIO ẢNH & VIDEO AI — TRỢ LÝ VINCE\n` +
-          `• Tài khoản liên kết: ${GOOGLE_PRIMARY_EMAIL} (Gemini Pro & Google Flow)\n\n` +
+          `• Tài khoản chính: ${GOOGLE_PRIMARY_EMAIL} (Gemini Pro & Google Flow)\n` +
+          `• ${bridgeLine}\n\n` +
           `Dạ ${title}, em có thể:\n` +
-          `1. Tạo ảnh AI gửi thẳng lên Telegram + xuất Prompt chuẩn Imagen 4 cho Gemini Pro.\n` +
-          `2. Viết kịch bản & Prompt chuẩn đạo diễn Veo 3 cho Google Flow (kèm góc máy + âm thanh).\n` +
+          `1. Tạo ảnh AI bằng **Google Gemini Pro (Imagen 4)** (hoặc xem trước nhanh bằng Flux).\n` +
+          `2. Tạo video AI bằng **Google Flow (Veo 3)** kèm góc máy & âm thanh.\n` +
           `3. Mở nhanh Gemini Pro / Google Flow / Whisk đăng nhập sẵn tài khoản chính của ${title}.`,
         [
           [
-            { text: '🎨 Tạo Ảnh AI ngay', callback_data: 'ag:studio_image' },
-            { text: '🎬 Tạo Video AI (Flow)', callback_data: 'ag:studio_video' },
+            { text: '🎨 Tạo Ảnh AI (Gemini Pro)', callback_data: 'ag:studio_image' },
+            { text: '🎬 Tạo Video AI (Google Flow)', callback_data: 'ag:studio_video' },
           ],
           [
             { text: '✨ Mở Gemini Pro', url: GEMINI_PRO_URL },
@@ -715,57 +799,68 @@ class AntigravityBotEngine {
         // fallback to raw prompt
       }
 
-      // Step 2: Generate instant preview image right in Telegram (Cloudflare Flux 1 Schnell -> Pollinations fallback)
-      const creds = globalWorkflowStore.getCredentials() || {};
-      const cfKey = String(creds.CLOUDFLARE_AI_API_KEY || process.env.CLOUDFLARE_AI_API_KEY || '').trim();
-      const cfAccount = String(creds.CLOUDFLARE_ACCOUNT_ID || process.env.CLOUDFLARE_ACCOUNT_ID || '').trim();
-      let sent = false;
-      if (cfKey && cfAccount) {
-        try {
-          const imgRes = await axios.post(
-            `https://api.cloudflare.com/client/v4/accounts/${cfAccount}/ai/run/@cf/black-forest-labs/flux-1-schnell`,
-            { prompt: enhancedPrompt },
-            { headers: { Authorization: `Bearer ${cfKey}` }, timeout: 30000 }
-          );
-          const b64 = imgRes.data?.result?.image;
-          if (b64) {
-            const form = new FormData();
-            form.append('chat_id', String(payload.chatId));
-            form.append('caption', `🎨 Dạ ${title}, em Vince đã tạo xong ảnh xem trước cho: "${cleanIdea}"`);
-            form.append('photo', new Blob([Buffer.from(b64, 'base64')], { type: 'image/jpeg' }), 'vince_ai_image.jpg');
-            await axios.post(`https://api.telegram.org/bot${botToken}/sendPhoto`, form, { timeout: 25000 });
-            sent = true;
+      // If local Google Studio Bridge (thu.dvc75@gmail.com) is ONLINE, queue real Gemini Pro Imagen 4 render!
+      if (this.isStudioBridgeOnline()) {
+        const job = this.enqueueStudioJob('gemini_image', String(payload.chatId), enhancedPrompt, cleanIdea);
+        await reply(
+          `✨ Dạ ${title}, Cầu nối **Google Gemini Pro (${GOOGLE_PRIMARY_EMAIL})** đang 🟢 ONLINE!\n` +
+            `• Em Vince đã đẩy lệnh tạo ảnh thật (mã \`${job.id}\`) sang tài khoản Gemini Pro của ${title}.\n` +
+            `• Prompt Imagen 4: \`${enhancedPrompt}\`\n\n` +
+            `⏳ Ảnh gốc từ Gemini Pro sẽ được gửi thẳng về Telegram trong khoảng ~15–40 giây ạ!`
+        );
+      } else {
+        // Step 2 (Bridge offline): Generate instant preview image right in Telegram (Cloudflare Flux 1 Schnell -> Pollinations)
+        const creds = globalWorkflowStore.getCredentials() || {};
+        const cfKey = String(creds.CLOUDFLARE_AI_API_KEY || process.env.CLOUDFLARE_AI_API_KEY || '').trim();
+        const cfAccount = String(creds.CLOUDFLARE_ACCOUNT_ID || process.env.CLOUDFLARE_ACCOUNT_ID || '').trim();
+        let sent = false;
+        if (cfKey && cfAccount) {
+          try {
+            const imgRes = await axios.post(
+              `https://api.cloudflare.com/client/v4/accounts/${cfAccount}/ai/run/@cf/black-forest-labs/flux-1-schnell`,
+              { prompt: enhancedPrompt },
+              { headers: { Authorization: `Bearer ${cfKey}` }, timeout: 30000 }
+            );
+            const b64 = imgRes.data?.result?.image;
+            if (b64) {
+              const form = new FormData();
+              form.append('chat_id', String(payload.chatId));
+              form.append('caption', `🎨 Dạ ${title}, em Vince đã tạo xong ảnh xem trước cho: "${cleanIdea}"`);
+              form.append('photo', new Blob([Buffer.from(b64, 'base64')], { type: 'image/jpeg' }), 'vince_ai_image.jpg');
+              await axios.post(`https://api.telegram.org/bot${botToken}/sendPhoto`, form, { timeout: 25000 });
+              sent = true;
+            }
+          } catch {
+            // fallback to Pollinations
           }
-        } catch {
-          // fallback to Pollinations
         }
-      }
-      if (!sent) {
-        const fallbackUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(enhancedPrompt)}?width=1024&height=1024&nologo=true`;
-        await axios
-          .post(`https://api.telegram.org/bot${botToken}/sendPhoto`, {
-            chat_id: payload.chatId,
-            photo: fallbackUrl,
-            caption: `🎨 Dạ ${title}, em Vince đã tạo xong ảnh xem trước cho: "${cleanIdea}"`,
-          })
-          .catch(async () => reply(`🎨 Dạ ${title}, link ảnh xem trước của ${title} ạ:\n${fallbackUrl}`));
-      }
+        if (!sent) {
+          const fallbackUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(enhancedPrompt)}?width=1024&height=1024&nologo=true`;
+          await axios
+            .post(`https://api.telegram.org/bot${botToken}/sendPhoto`, {
+              chat_id: payload.chatId,
+              photo: fallbackUrl,
+              caption: `🎨 Dạ ${title}, em Vince đã tạo xong ảnh xem trước cho: "${cleanIdea}"`,
+            })
+            .catch(async () => reply(`🎨 Dạ ${title}, link ảnh xem trước của ${title} ạ:\n${fallbackUrl}`));
+        }
 
-      // Step 3: Send Gemini Pro / Imagen 4 prompt card with 1-tap links to thu.dvc75@gmail.com
-      await reply(
-        `✨ Nếu ${title} muốn render bản chất lượng cao hơn bằng **Gemini Pro / Imagen 4** (${GOOGLE_PRIMARY_EMAIL}), ${title} chỉ cần chạm copy prompt chuẩn dưới đây rồi bấm mở Gemini Pro hoặc Google Flow ạ:\n\n` +
-          `\`${enhancedPrompt}\``,
-        [
+        // Step 3: Send Gemini Pro / Imagen 4 prompt card with 1-tap links to thu.dvc75@gmail.com
+        await reply(
+          `✨ Nếu ${title} muốn render bản **Gemini Pro / Imagen 4** (${GOOGLE_PRIMARY_EMAIL}), ${title} bật \`start-google-studio-bridge.bat\` trên máy để em tự chạy, hoặc chạm copy prompt chuẩn dưới đây rồi bấm mở Gemini Pro ạ:\n\n` +
+            `\`${enhancedPrompt}\``,
           [
-            { text: '✨ Mở Gemini Pro (thu.dvc75)', url: GEMINI_PRO_URL },
-            { text: '🎬 Mở Google Flow', url: GOOGLE_FLOW_URL },
-          ],
-          [
-            { text: '🎬 Biến ảnh này thành Video Flow', callback_data: 'ag:studio_video' },
-            { text: '🎨 Tạo ảnh khác', callback_data: 'ag:studio_image' },
-          ],
-        ]
-      );
+            [
+              { text: '✨ Mở Gemini Pro (thu.dvc75)', url: GEMINI_PRO_URL },
+              { text: '🎬 Mở Google Flow', url: GOOGLE_FLOW_URL },
+            ],
+            [
+              { text: '🎬 Biến ảnh này thành Video Flow', callback_data: 'ag:studio_video' },
+              { text: '🎨 Tạo ảnh khác', callback_data: 'ag:studio_image' },
+            ],
+          ]
+        );
+      }
 
       // Save to session + long-term memory
       const nowIso = new Date().toISOString();
@@ -810,19 +905,38 @@ class AntigravityBotEngine {
         { baseUrl: llm.baseUrl, apiKey: llm.apiKey, model: llm.model, temperature: 0.4, timeoutMs: 12000 }
       );
 
-      await reply(
-        `🎬 Dạ ${title}, em Vince đã chuẩn bị xong gói Prompt Video AI chuẩn **Google Flow (Veo 3)** cho tài khoản \`${GOOGLE_PRIMARY_EMAIL}\`:\n\n${aiRes.text}`,
-        [
+      // Extract the English Veo 3 prompt inside backticks if available
+      const backtickMatch = aiRes.text.match(/`([^`]{20,700})`/);
+      const veoPrompt = (backtickMatch?.[1] || cleanIdea).trim();
+
+      if (this.isStudioBridgeOnline()) {
+        const job = this.enqueueStudioJob('flow_video', String(payload.chatId), veoPrompt, cleanIdea);
+        await reply(
+          `🎬 Dạ ${title}, Cầu nối **Google Flow — Veo 3 (${GOOGLE_PRIMARY_EMAIL})** đang 🟢 ONLINE!\n` +
+            `• Em Vince đã tự động đẩy lệnh render video thật (mã \`${job.id}\`) sang Google Flow.\n` +
+            `• Video MP4 xong em sẽ gửi thẳng về Telegram cho ${title} trong ~1–3 phút ạ!\n\n${aiRes.text}`,
           [
-            { text: '🎬 Mở Google Flow — Veo 3 (thu.dvc75)', url: GOOGLE_FLOW_URL },
-            { text: '✨ Mở Gemini Pro', url: GEMINI_PRO_URL },
-          ],
+            [
+              { text: '🎬 Mở Google Flow — Veo 3', url: GOOGLE_FLOW_URL },
+              { text: '✨ Mở Gemini Pro', url: GEMINI_PRO_URL },
+            ],
+          ]
+        );
+      } else {
+        await reply(
+          `🎬 Dạ ${title}, em Vince đã chuẩn bị xong gói Prompt Video AI chuẩn **Google Flow (Veo 3)** cho tài khoản \`${GOOGLE_PRIMARY_EMAIL}\`:\n\n${aiRes.text}\n\n💡 *Mẹo:* Chạy \`start-google-studio-bridge.bat\` trên máy tính để lần sau em tự động render video trên Google Flow và gửi thẳng file MP4 về Telegram ạ.`,
           [
-            { text: '🎨 Tạo ảnh Keyframe mở đầu', callback_data: 'ag:studio_image' },
-            { text: '🎬 Tạo kịch bản video khác', callback_data: 'ag:studio_video' },
-          ],
-        ]
-      );
+            [
+              { text: '🎬 Mở Google Flow — Veo 3 (thu.dvc75)', url: GOOGLE_FLOW_URL },
+              { text: '✨ Mở Gemini Pro', url: GEMINI_PRO_URL },
+            ],
+            [
+              { text: '🎨 Tạo ảnh Keyframe mở đầu', callback_data: 'ag:studio_image' },
+              { text: '🎬 Tạo kịch bản video khác', callback_data: 'ag:studio_video' },
+            ],
+          ]
+        );
+      }
 
       const nowIso = new Date().toISOString();
       session.messages.push({ role: 'user', content: `[${title} yêu cầu tạo video AI Google Flow]: ${cleanIdea}`, at: nowIso });
