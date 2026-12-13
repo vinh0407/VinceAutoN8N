@@ -25,12 +25,12 @@ export interface IChinaVideoDriveConfig {
 }
 
 const DEFAULT_DRIVE_CONFIG: IChinaVideoDriveConfig = {
-  rootFolderId: process.env.GDRIVE_CHINAVIDEO_ROOT_ID || '',
-  rootFolderUrl: process.env.GDRIVE_CHINAVIDEO_ROOT_URL || 'https://drive.google.com/drive/my-drive',
-  rawFolderId: process.env.GDRIVE_CHINAVIDEO_RAW_ID || '',
-  rawFolderUrl: process.env.GDRIVE_CHINAVIDEO_RAW_URL || '',
-  editedFolderId: process.env.GDRIVE_CHINAVIDEO_EDITED_ID || '',
-  editedFolderUrl: process.env.GDRIVE_CHINAVIDEO_EDITED_URL || '',
+  rootFolderId: process.env.GDRIVE_CHINAVIDEO_ROOT_ID || '1hqhCVZ1MOq-ZUhWJVB6OaCw6wsPcm7FS',
+  rootFolderUrl: process.env.GDRIVE_CHINAVIDEO_ROOT_URL || 'https://drive.google.com/drive/folders/1hqhCVZ1MOq-ZUhWJVB6OaCw6wsPcm7FS',
+  rawFolderId: process.env.GDRIVE_CHINAVIDEO_RAW_ID || '1Go5_t8pfMvmlTSh6lmPzo5KGYETPGNbf',
+  rawFolderUrl: process.env.GDRIVE_CHINAVIDEO_RAW_URL || 'https://drive.google.com/drive/folders/1Go5_t8pfMvmlTSh6lmPzo5KGYETPGNbf',
+  editedFolderId: process.env.GDRIVE_CHINAVIDEO_EDITED_ID || '1nG9pAcd5_yGUJYi9BGD4hs-T6d1tf0_0',
+  editedFolderUrl: process.env.GDRIVE_CHINAVIDEO_EDITED_URL || 'https://drive.google.com/drive/folders/1nG9pAcd5_yGUJYi9BGD4hs-T6d1tf0_0',
 };
 
 function configPath(): string {
