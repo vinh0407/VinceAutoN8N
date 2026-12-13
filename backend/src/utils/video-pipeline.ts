@@ -605,7 +605,16 @@ export async function transcribeAudioToText(audioPath: string): Promise<{ text: 
 export function getQrDonatePath(): string {
   const dir = path.join(globalWorkflowStore.getDataDir(), 'media');
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-  return path.join(dir, 'qr_donate.png');
+  const customPath = path.join(dir, 'qr_donate.png');
+  if (fs.existsSync(customPath)) return customPath;
+  const bundledCandidates = [
+    path.resolve(process.cwd(), 'backend', 'assets', 'qr_donate.jpg'),
+    path.resolve(process.cwd(), 'assets', 'qr_donate.jpg'),
+  ];
+  for (const c of bundledCandidates) {
+    if (fs.existsSync(c)) return c;
+  }
+  return customPath;
 }
 
 export function detectVietnameseLanguage(text: string): boolean {
