@@ -19,6 +19,7 @@ import {
   VideoSourcePlatform,
   VideoTargetPlatform,
 } from '../utils/video-pipeline.js';
+import { AI_VIDEO_MODELS, AIVideoModelId, generateOpenSourceAIVideo } from '../utils/ai-video-gen.js';
 
 export interface IAntigravityChatMsg {
   role: 'user' | 'assistant';
@@ -48,6 +49,7 @@ interface IAntigravityStoreData {
   activeSessionByChat: Record<string, string>;
   activeRepoByChat: Record<string, string>;
   activeModelByChat?: Record<string, { providerId: string; model: string }>;
+  activeVideoModelByChat?: Record<string, AIVideoModelId>;
   preferredTitleByChat?: Record<string, string>;
   memoryByChat?: Record<string, IMemoryItem[]>;
   sessions: IAntigravitySession[];
@@ -244,6 +246,7 @@ class AntigravityBotEngine {
         activeSessionByChat: parsed.activeSessionByChat || {},
         activeRepoByChat: parsed.activeRepoByChat || {},
         activeModelByChat: parsed.activeModelByChat || {},
+        activeVideoModelByChat: parsed.activeVideoModelByChat || {},
         preferredTitleByChat: parsed.preferredTitleByChat || {},
         memoryByChat: parsed.memoryByChat || {},
         sessions: Array.isArray(parsed.sessions) ? parsed.sessions : [],
@@ -935,22 +938,27 @@ class AntigravityBotEngine {
     const showMediaStudioMenu = async () => {
       const data = this.readStore();
       const title = this.getHonorific(data, chatKey);
+      const vidModelId: AIVideoModelId = data.activeVideoModelByChat?.[chatKey] || 'wan2.2';
+      const vidSpec = AI_VIDEO_MODELS[vidModelId] || AI_VIDEO_MODELS['wan2.2'];
       const bridge = this.getStudioBridgeStatus();
       const bridgeLine = bridge.online
-        ? `🟢 Cầu nối Gemini Pro & Flow (${bridge.email}): ĐANG ONLINE — Tự động render ảnh & video thật gửi về Telegram!`
-        : `⚪ Cầu nối máy tính (${GOOGLE_PRIMARY_EMAIL}): Đang tắt — Chạy file start-google-studio-bridge.bat trên máy để bot tự render thật bằng Gemini Pro / Google Flow!`;
+        ? `🟢 Cầu nối Gemini Pro & Flow (${bridge.email}): ĐANG ONLINE`
+        : `⚪ Cầu nối máy tính (${GOOGLE_PRIMARY_EMAIL}): Đang tắt`;
       await reply(
         `🎬 STUDIO ẢNH & VIDEO AI — TRỢ LÝ VINCE\n` +
-          `• Tài khoản chính: ${GOOGLE_PRIMARY_EMAIL} (Gemini Pro & Google Flow)\n` +
+          `• Model Video đang chọn: **${vidSpec.name}**\n` +
+          `• Tài khoản Google AI Pro: ${GOOGLE_PRIMARY_EMAIL}\n` +
           `• ${bridgeLine}\n\n` +
-          `Dạ ${title}, em có thể:\n` +
-          `1. Tạo ảnh AI bằng **Google Gemini Pro (Imagen 4)** (hoặc xem trước nhanh bằng Flux).\n` +
-          `2. Tạo video AI bằng **Google Flow (Veo 3)** kèm góc máy & âm thanh.\n` +
-          `3. Mở nhanh Gemini Pro / Google Flow / Whisk đăng nhập sẵn tài khoản chính của ${title}.`,
+          `Hỗ trợ 4 model tạo video AI hàng đầu:\n` +
+          `• **Wan 2.2** (Alibaba) • **HunyuanVideo-1.5** (Tencent)\n` +
+          `• **LTX-Video** (Lightricks) • **Google Flow Veo 3**`,
         [
           [
             { text: '🎨 Tạo Ảnh AI (Gemini Pro)', callback_data: 'ag:studio_image' },
-            { text: '🎬 Tạo Video AI (Google Flow)', callback_data: 'ag:studio_video' },
+            { text: `🎬 Tạo Video (${vidSpec.id})`, callback_data: 'ag:studio_video' },
+          ],
+          [
+            { text: '🎞️ Chọn Model Video (Wan2.2 / Hunyuan / LTX)', callback_data: 'ag:vid_models' },
           ],
           [
             { text: '✨ Mở Gemini Pro', url: GEMINI_PRO_URL },
@@ -1107,11 +1115,49 @@ class AntigravityBotEngine {
         { baseUrl: llm.baseUrl, apiKey: llm.apiKey, model: llm.model, temperature: 0.4, timeoutMs: 12000 }
       );
 
-      // Extract the English Veo 3 prompt inside backticks if available
+      // Extract the English cinematic video prompt inside backticks if available
       const backtickMatch = aiRes.text.match(/`([^`]{20,700})`/);
       const veoPrompt = (backtickMatch?.[1] || cleanIdea).trim();
+      const selectedModelId: AIVideoModelId = data.activeVideoModelByChat?.[chatKey] || 'wan2.2';
+      const selectedSpec = AI_VIDEO_MODELS[selectedModelId] || AI_VIDEO_MODELS['wan2.2'];
+      const isHorizontal = /(ngang|16:9|youtube|landscape)/i.test(cleanIdea);
 
-      if (this.isStudioBridgeOnline()) {
+      if (selectedModelId !== 'google-flow') {
+        const gen = await generateOpenSourceAIVideo({
+          modelId: selectedModelId,
+          prompt: veoPrompt,
+          orientation: isHorizontal ? 'horizontal' : 'vertical',
+        });
+        if (gen.ok && gen.filePath) {
+          await sendMediaFile(
+            'sendVideo',
+            'video',
+            gen.filePath,
+            `🎬 Dạ ${title}, video AI tạo bởi **${gen.providerUsed}** (${isHorizontal ? '16:9 Ngang' : '9:16 Dọc'}):\n${cleanIdea}`
+          );
+          await reply(`✅ Đã render xong bằng **${selectedSpec.name}**!\n\n${aiRes.text}`, [
+            [
+              { text: '🎞️ Đổi Model Video AI', callback_data: 'ag:vid_models' },
+              { text: '🎬 Tạo video khác', callback_data: 'ag:studio_video' },
+            ],
+          ]);
+        } else {
+          await reply(
+            `🎬 Dạ ${title}, em Vince đã chuẩn bị Prompt tối ưu cho **${selectedSpec.name}** (${isHorizontal ? '16:9 Ngang' : '9:16 Dọc'}):\n\n${aiRes.text}\n\n` +
+              `💡 *Ghi chú:* Để render thẳng MP4 tự động bằng **${selectedSpec.name}**, ${title} thêm \`HF_TOKEN\` (miễn phí tại huggingface.co/settings/tokens) hoặc \`FAL_KEY\` vào Render — hoặc bấm nút dưới để chạy miễn phí trên HuggingFace Space / Google Flow ngay ạ!`,
+            [
+              [
+                { text: `🚀 Chạy ${selectedSpec.id} trên HF Space`, url: selectedSpec.hfSpaceUrl },
+                { text: '🎬 Mở Google Flow (Veo 3)', url: GOOGLE_FLOW_URL },
+              ],
+              [
+                { text: '🎞️ Đổi Model (Wan2.2 / Hunyuan / LTX)', callback_data: 'ag:vid_models' },
+                { text: '🎨 Tạo ảnh Keyframe', callback_data: 'ag:studio_image' },
+              ],
+            ]
+          );
+        }
+      } else if (this.isStudioBridgeOnline()) {
         const job = this.enqueueStudioJob('flow_video', String(payload.chatId), veoPrompt, cleanIdea);
         await reply(
           `🎬 Dạ ${title}, Cầu nối **Google Flow — Veo 3 (${GOOGLE_PRIMARY_EMAIL})** đang 🟢 ONLINE!\n` +
@@ -1120,21 +1166,21 @@ class AntigravityBotEngine {
           [
             [
               { text: '🎬 Mở Google Flow — Veo 3', url: GOOGLE_FLOW_URL },
-              { text: '✨ Mở Gemini Pro', url: GEMINI_PRO_URL },
+              { text: '🎞️ Đổi Model Video AI', callback_data: 'ag:vid_models' },
             ],
           ]
         );
       } else {
         await reply(
-          `🎬 Dạ ${title}, em Vince đã chuẩn bị xong gói Prompt Video AI chuẩn **Google Flow (Veo 3)** cho tài khoản \`${GOOGLE_PRIMARY_EMAIL}\`:\n\n${aiRes.text}\n\n💡 *Mẹo:* Chạy \`start-google-studio-bridge.bat\` trên máy tính để lần sau em tự động render video trên Google Flow và gửi thẳng file MP4 về Telegram ạ.`,
+          `🎬 Dạ ${title}, em Vince đã chuẩn bị xong gói Prompt Video AI chuẩn **Google Flow (Veo 3)** cho tài khoản \`${GOOGLE_PRIMARY_EMAIL}\`:\n\n${aiRes.text}`,
           [
             [
               { text: '🎬 Mở Google Flow — Veo 3 (thu.dvc75)', url: GOOGLE_FLOW_URL },
               { text: '✨ Mở Gemini Pro', url: GEMINI_PRO_URL },
             ],
             [
-              { text: '🎨 Tạo ảnh Keyframe mở đầu', callback_data: 'ag:studio_image' },
-              { text: '🎬 Tạo kịch bản video khác', callback_data: 'ag:studio_video' },
+              { text: '🎞️ Đổi Model (Wan2.2 / Hunyuan / LTX)', callback_data: 'ag:vid_models' },
+              { text: '🎨 Tạo ảnh Keyframe', callback_data: 'ag:studio_image' },
             ],
           ]
         );
@@ -1452,6 +1498,40 @@ class AntigravityBotEngine {
       if (action === 'studio') {
         await answerCb();
         await showMediaStudioMenu();
+        return true;
+      }
+      if (action === 'vid_models') {
+        const data = this.readStore();
+        const title = this.getHonorific(data, chatKey);
+        const cur = data.activeVideoModelByChat?.[chatKey] || 'wan2.2';
+        await answerCb('Chọn Model Video AI');
+        await reply(
+          `🎞️ Dạ ${title}, chọn Model Tạo Video AI (hiện tại: **${AI_VIDEO_MODELS[cur]?.name || cur}**):`,
+          [
+            [{ text: `${cur === 'wan2.2' ? '✅ ' : ''}🎬 Wan 2.2 (Alibaba — Điện ảnh)`, callback_data: 'ag:set_vid_model:wan2.2' }],
+            [{ text: `${cur === 'hunyuan1.5' ? '✅ ' : ''}🎥 HunyuanVideo-1.5 (Tencent — 8.3B)`, callback_data: 'ag:set_vid_model:hunyuan1.5' }],
+            [{ text: `${cur === 'ltx-video' ? '✅ ' : ''}⚡ LTX-Video (Lightricks — Siêu nhanh)`, callback_data: 'ag:set_vid_model:ltx-video' }],
+            [{ text: `${cur === 'google-flow' ? '✅ ' : ''}✨ Google Flow — Veo 3 (${GOOGLE_PRIMARY_EMAIL})`, callback_data: 'ag:set_vid_model:google-flow' }],
+            [{ text: '⬅️ Quay lại Studio', callback_data: 'ag:studio' }],
+          ]
+        );
+        return true;
+      }
+      if (action === 'set_vid_model') {
+        const chosen = (['wan2.2', 'hunyuan1.5', 'ltx-video', 'google-flow'].includes(val) ? val : 'wan2.2') as AIVideoModelId;
+        const data = this.readStore();
+        data.activeVideoModelByChat = data.activeVideoModelByChat || {};
+        data.activeVideoModelByChat[chatKey] = chosen;
+        this.writeStore(data);
+        const spec = AI_VIDEO_MODELS[chosen];
+        const title = this.getHonorific(data, chatKey);
+        await answerCb(`Đã chọn ${spec.name}`);
+        await reply(
+          `✅ Dạ ${title}, em Vince đã đổi Model tạo video AI sang **${spec.name}**!\n• ${spec.tag}\n• Repo: ${spec.githubUrl}`,
+          [
+            [{ text: '🎬 Tạo Video AI ngay', callback_data: 'ag:studio_video' }, { text: '🎞️ Đổi Model khác', callback_data: 'ag:vid_models' }],
+          ]
+        );
         return true;
       }
       if (action === 'studio_image') {

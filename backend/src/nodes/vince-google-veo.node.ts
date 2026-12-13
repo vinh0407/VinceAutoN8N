@@ -2,6 +2,7 @@ import axios from 'axios';
 import { INodeType, IExecutionContext, INodeExecutionData, INode } from '../engine/types.js';
 import { ExpressionEvaluator } from '../engine/expression.js';
 import { globalAccountsStore } from '../storage/accounts-store.js';
+import { generateOpenSourceAIVideo, AIVideoModelId } from '../utils/ai-video-gen.js';
 
 export class VinceGoogleVeoNode implements INodeType {
   description = {
@@ -27,12 +28,15 @@ export class VinceGoogleVeoNode implements INodeType {
       },
       {
         name: 'model',
-        displayName: 'Model Google Video AI',
+        displayName: 'Model Tạo Video AI',
         type: 'options' as const,
-        default: 'veo-3.0-generate-preview',
+        default: 'wan2.2',
         options: [
-          { name: 'Google Veo 3 (Google Studio Pro — Có Âm Thanh)', value: 'veo-3.0-generate-preview' },
-          { name: 'Google Veo 2 (Ổn Định — Chất Lượng Điện Ảnh)', value: 'veo-2.0-generate-001' },
+          { name: '🎬 Wan 2.2 (Alibaba MoE A14B — Điện Ảnh)', value: 'wan2.2' },
+          { name: '🎥 HunyuanVideo-1.5 (Tencent 8.3B — Thực Tế)', value: 'hunyuan1.5' },
+          { name: '⚡ LTX-Video (Lightricks — Render Siêu Nhanh)', value: 'ltx-video' },
+          { name: '✨ Google Veo 3 (Google Flow / Studio Pro — Có Âm Thanh)', value: 'veo-3.0-generate-preview' },
+          { name: 'Google Veo 2 (Ổn Định)', value: 'veo-2.0-generate-001' },
         ],
         required: true,
       },
@@ -95,6 +99,34 @@ export class VinceGoogleVeoNode implements INodeType {
           item.json.text ||
           'Cinematic viral commercial video, 4K, vibrant studio lighting'
       ).trim();
+
+      // Open-source Video Models: Wan 2.2, HunyuanVideo-1.5, LTX-Video
+      if (model === 'wan2.2' || model === 'hunyuan1.5' || model === 'ltx-video') {
+        const gen = await generateOpenSourceAIVideo({
+          modelId: model as AIVideoModelId,
+          prompt: evaluatedPrompt,
+          orientation: aspectRatio === '16:9' ? 'horizontal' : 'vertical',
+        });
+        results.push({
+          json: {
+            ...item.json,
+            mode,
+            model: gen.model.name,
+            modelId: model,
+            githubUrl: gen.model.githubUrl,
+            hfSpaceUrl: gen.model.hfSpaceUrl,
+            aspectRatio,
+            prompt: evaluatedPrompt,
+            status: gen.ok ? 'completed' : 'ready_on_hf_space',
+            providerUsed: gen.providerUsed,
+            filePath: gen.filePath || '',
+            videoUrl: gen.videoUrl || gen.model.hfSpaceUrl,
+            note: gen.ok ? `Đã render video bằng ${gen.providerUsed}` : gen.error,
+            createdAt: new Date().toISOString(),
+          },
+        });
+        continue;
+      }
 
       const googleAccount = globalAccountsStore.getDefaultByPlatform('google');
       const rawAuth = String(
