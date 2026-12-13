@@ -106,14 +106,58 @@ async function downloadFileStream(url: string, outPath: string, headers: Record<
   });
 }
 
+let cachedYtDlpBin: string | null = null;
+
+async function resolveYtDlpBin(): Promise<string> {
+  if (cachedYtDlpBin) return cachedYtDlpBin;
+  // 1. Check system PATH yt-dlp first
+  try {
+    await execFileAsync('yt-dlp', ['--version'], { timeout: 5000 });
+    cachedYtDlpBin = 'yt-dlp';
+    return cachedYtDlpBin;
+  } catch {
+    // not in PATH
+  }
+  // 2. Check cached standalone binary in data/bin
+  const binDir = path.join(globalWorkflowStore.getDataDir(), 'bin');
+  const binName = process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp';
+  const localBin = path.join(binDir, binName);
+  if (fs.existsSync(localBin) && fs.statSync(localBin).size > 1_000_000) {
+    cachedYtDlpBin = localBin;
+    return localBin;
+  }
+  // 3. Auto-download official standalone yt-dlp release binary (works on Render Linux 24/7!)
+  try {
+    if (!fs.existsSync(binDir)) fs.mkdirSync(binDir, { recursive: true });
+    const dlUrl =
+      process.platform === 'win32'
+        ? 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe'
+        : 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux';
+    await downloadFileStream(dlUrl, localBin);
+    if (process.platform !== 'win32') fs.chmodSync(localBin, 0o755);
+    if (fs.existsSync(localBin) && fs.statSync(localBin).size > 1_000_000) {
+      cachedYtDlpBin = localBin;
+      return localBin;
+    }
+  } catch {
+    // ignore download failure
+  }
+  return 'yt-dlp';
+}
+
 async function tryYtDlpDownload(url: string, outPath: string): Promise<boolean> {
   try {
+    const bin = await resolveYtDlpBin();
+    const ffmpeg = getFfmpegBin();
     await execFileAsync(
-      'yt-dlp',
+      bin,
       [
         '--no-playlist',
+        '--no-warnings',
+        '--ffmpeg-location',
+        ffmpeg,
         '-f',
-        'best[ext=mp4][height<=720]/best[ext=mp4]/best',
+        'bestvideo[ext=mp4][height<=720]+bestaudio[ext=m4a]/best[ext=mp4][height<=720]/best[ext=mp4]/best',
         '--merge-output-format',
         'mp4',
         '-o',
@@ -125,6 +169,83 @@ async function tryYtDlpDownload(url: string, outPath: string): Promise<boolean> 
     return fs.existsSync(outPath) && fs.statSync(outPath).size > 10_000;
   } catch {
     return false;
+  }
+}
+
+/**
+ * JoeanAmier/TikTokDownloader Web API adapter (https://github.com/JoeanAmier/TikTokDownloader)
+ * Set TIKTOK_DOWNLOADER_API_URL (e.g. http://127.0.0.1:5555) to use its Douyin/TikTok Web API.
+ */
+async function downloadViaTikTokDownloaderApi(
+  url: string,
+  platform: 'tiktok' | 'douyin',
+  outPath: string
+): Promise<{ ok: boolean; title?: string }> {
+  const creds = globalWorkflowStore.getCredentials() || {};
+  const apiBase = String(creds.TIKTOK_DOWNLOADER_API_URL || process.env.TIKTOK_DOWNLOADER_API_URL || '').replace(/\/+$/, '');
+  if (!apiBase) return { ok: false };
+  try {
+    const endpoint = platform === 'douyin' ? `${apiBase}/douyin/detail` : `${apiBase}/tiktok/detail`;
+    const res = await axios.post(endpoint, { detail_id: url, url, proxy: '' }, { timeout: 25000 });
+    const d = res.data?.data || res.data || {};
+    const dl = Array.isArray(d.downloads) ? d.downloads[0] : d.downloads || d.video_url || d.play || '';
+    if (!dl || !String(dl).startsWith('http')) return { ok: false };
+    await downloadFileStream(String(dl), outPath);
+    if (fs.existsSync(outPath) && fs.statSync(outPath).size > 10_000) {
+      return { ok: true, title: String(d.desc || d.title || '').trim() };
+    }
+    return { ok: false };
+  } catch {
+    return { ok: false };
+  }
+}
+
+/**
+ * jiji262/douyin-downloader CLI adapter (https://github.com/jiji262/douyin-downloader)
+ * Runs DouYinCommand.py if installed in DOUYIN_DOWNLOADER_DIR or ./tools/douyin-downloader.
+ */
+async function downloadViaJijiDouyinCli(url: string, outPath: string): Promise<{ ok: boolean; title?: string }> {
+  const creds = globalWorkflowStore.getCredentials() || {};
+  const toolDir = String(
+    creds.DOUYIN_DOWNLOADER_DIR ||
+      process.env.DOUYIN_DOWNLOADER_DIR ||
+      path.resolve(process.cwd(), 'tools', 'douyin-downloader')
+  ).trim();
+  const script = path.join(toolDir, 'DouYinCommand.py');
+  if (!fs.existsSync(script)) return { ok: false };
+  const tmpSub = path.join(getMediaWorkDir(), `jiji_${Date.now()}`);
+  fs.mkdirSync(tmpSub, { recursive: true });
+  try {
+    await execFileAsync('python', [script, '-l', url, '-p', tmpSub, '-m', 'False', '-a', 'False', '-c', 'False'], {
+      cwd: toolDir,
+      timeout: 90000,
+    });
+    const findMp4 = (dir: string): string | null => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          const hit = findMp4(full);
+          if (hit) return hit;
+        } else if (entry.name.toLowerCase().endsWith('.mp4') && fs.statSync(full).size > 10_000) {
+          return full;
+        }
+      }
+      return null;
+    };
+    const mp4 = findMp4(tmpSub);
+    if (mp4) {
+      fs.copyFileSync(mp4, outPath);
+      return { ok: true, title: path.basename(mp4, '.mp4') };
+    }
+    return { ok: false };
+  } catch {
+    return { ok: false };
+  } finally {
+    try {
+      fs.rmSync(tmpSub, { recursive: true, force: true });
+    } catch {
+      // ignore
+    }
   }
 }
 
@@ -328,9 +449,23 @@ export async function downloadVideoNoWatermark(url: string): Promise<IDownloaded
   let title = `Video ${platform}`;
 
   if (platform === 'tiktok' || platform === 'douyin') {
-    const r = await downloadViaTikwm(url, filePath);
-    ok = r.ok;
-    if (r.title) title = r.title;
+    // Priority 1: JoeanAmier/TikTokDownloader Web API (if configured)
+    const tkApi = await downloadViaTikTokDownloaderApi(url, platform, filePath);
+    ok = tkApi.ok;
+    if (tkApi.title) title = tkApi.title;
+    // Priority 2: jiji262/douyin-downloader CLI (for Douyin if installed locally)
+    if (!ok && platform === 'douyin') {
+      const jiji = await downloadViaJijiDouyinCli(url, filePath);
+      ok = jiji.ok;
+      if (jiji.title) title = jiji.title;
+    }
+    // Priority 3: TikWM HD No-Watermark API (24/7 cloud)
+    if (!ok) {
+      const r = await downloadViaTikwm(url, filePath);
+      ok = r.ok;
+      if (r.title) title = r.title;
+    }
+    // Priority 4: yt-dlp (with bundled ffmpeg-static)
     if (!ok) ok = await tryYtDlpDownload(url, filePath);
   } else if (platform === 'facebook') {
     const r = await downloadViaFacebookHtml(url, filePath);
