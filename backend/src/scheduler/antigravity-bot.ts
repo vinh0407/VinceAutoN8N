@@ -14,6 +14,7 @@ import {
   rewriteScriptWithAI,
   synthesizeVietnameseSpeech,
   renderFinalVideos,
+  TtsEnginePreference,
   VideoOrientation,
   VideoSourcePlatform,
   VideoTargetPlatform,
@@ -146,6 +147,8 @@ export interface IVideoPipelineState {
   voicePath?: string;
   splitSeconds: number; // 0 = no split, 30 / 45 / 60
   addVietsub: boolean;
+  ttsEngine: TtsEnginePreference;
+  ttsVoice: string;
   updatedAt: number;
 }
 
@@ -799,7 +802,7 @@ class AntigravityBotEngine {
         `• 2. Tách âm thanh: ${st.audioPath ? '✅ Đã tách MP3' : '⬜ Chưa tách'}\n` +
         `• 3. Âm thanh → Văn bản: ${st.transcript ? '✅ Đã chuyển' : '⬜ Chưa chuyển'}\n` +
         `• 4. Sửa đổi văn bản: ${st.editedScript ? '✅ Đã biên tập' : '⬜ Chưa sửa'}\n` +
-        `• 5. Văn bản → Âm thanh: ${st.voicePath ? '✅ Đã lồng tiếng Việt' : '⬜ Giữ tiếng gốc'}\n` +
+        `• 5. Văn bản → Âm thanh: ${st.voicePath ? '✅ Đã lồng tiếng Việt' : '⬜ Giữ tiếng gốc'} (${st.ttsEngine === 'vieneu' ? 'VieNeu-TTS' : st.ttsEngine === 'korvatts' ? `KorvaTTS:${st.ttsVoice}` : `Auto: ${st.ttsVoice}`})\n` +
         `• 6. Cắt nhiều video nhỏ: ${splitLabel} | Vietsub: ${subLabel}\n\n` +
         `👉 Dạ ${title}, chọn bước muốn xử lý hoặc bấm **Chạy Trọn Gói Full**:`;
       await reply(statusText, [
@@ -813,11 +816,11 @@ class AntigravityBotEngine {
         ],
         [
           { text: '🗣️ Văn bản → Âm thanh', callback_data: 'ag:vp_tts' },
-          { text: `✂️ Cắt: ${splitLabel}`, callback_data: 'ag:vp_split' },
+          { text: `🎙️ Giọng: ${st.ttsEngine === 'vieneu' ? 'VieNeu' : st.ttsVoice}`, callback_data: 'ag:vp_voice_menu' },
         ],
         [
+          { text: `✂️ Cắt: ${splitLabel}`, callback_data: 'ag:vp_split' },
           { text: `🇻🇳 Vietsub: ${subLabel}`, callback_data: 'ag:vp_sub' },
-          { text: '⚡ Full A→Z Dọc 9:16', callback_data: 'ag:vp_full:vertical' },
         ],
         [
           { text: '📱 Xuất Dọc 9:16 (TikTok/YT Reels/Douyin)', callback_data: 'ag:vp_render:vertical:tiktok' },
@@ -826,9 +829,10 @@ class AntigravityBotEngine {
           { text: '🖥️ Xuất Ngang 16:9 (YouTube/Facebook)', callback_data: 'ag:vp_render:horizontal:youtube' },
         ],
         [
+          { text: '⚡ Full A→Z Dọc 9:16', callback_data: 'ag:vp_full:vertical' },
           { text: '⚡ Full A→Z Ngang 16:9', callback_data: 'ag:vp_full:horizontal' },
-          { text: '🎬 Link video khác', callback_data: 'ag:video_link_mode' },
         ],
+        [{ text: '🎬 Link video khác', callback_data: 'ag:video_link_mode' }],
       ]);
     };
 
@@ -901,6 +905,8 @@ class AntigravityBotEngine {
           durationSec: dl.durationSec,
           splitSeconds: 45,
           addVietsub: true,
+          ttsEngine: 'auto',
+          ttsVoice: 'khanh_vy',
           updatedAt: Date.now(),
         };
         this.videoPipelineByChat.set(chatKey, state);
@@ -1483,7 +1489,7 @@ class AntigravityBotEngine {
         );
         return true;
       }
-      if (action === 'vp_audio' || action === 'vp_stt' || action === 'vp_ai_edit' || action === 'vp_manual_edit' || action === 'vp_tts' || action === 'vp_split' || action === 'vp_sub' || action === 'vp_render' || action === 'vp_full') {
+      if (action === 'vp_audio' || action === 'vp_stt' || action === 'vp_ai_edit' || action === 'vp_manual_edit' || action === 'vp_tts' || action === 'vp_voice_menu' || action === 'vp_set_voice' || action === 'vp_split' || action === 'vp_sub' || action === 'vp_render' || action === 'vp_full') {
         const title = this.getHonorific(this.readStore(), chatKey);
         const st = this.videoPipelineByChat.get(chatKey);
         if (!st || !fs.existsSync(st.videoPath)) {
@@ -1491,6 +1497,40 @@ class AntigravityBotEngine {
           await reply(`⚠️ Dạ ${title}, phiên video hiện tại đã trống. Bấm **🎬 Link video** để gửi link video mới giúp em nhé!`, [
             [{ text: '🎬 Link video', callback_data: 'ag:video_link_mode' }],
           ]);
+          return true;
+        }
+
+        if (action === 'vp_voice_menu') {
+          await answerCb('Chọn giọng đọc AI');
+          await reply(
+            `🎙️ Dạ ${title}, chọn giọng đọc AI Tiếng Việt (KorvaTTS 44.1kHz • VieNeu-TTS v3 Turbo/v4 API):`,
+            [
+              [
+                { text: '🎙️ KorvaTTS: Khánh Vy (Nữ)', callback_data: 'ag:vp_set_voice:korvatts:khanh_vy' },
+                { text: '🎙️ KorvaTTS: Ngọc Huyền (Nữ)', callback_data: 'ag:vp_set_voice:korvatts:ngoc_huyen' },
+              ],
+              [
+                { text: '🎙️ KorvaTTS: Bảo Kim (Nữ)', callback_data: 'ag:vp_set_voice:korvatts:bao_kim' },
+                { text: '🎙️ KorvaTTS: Hoàng Nam (Nam)', callback_data: 'ag:vp_set_voice:korvatts:hoang_nam' },
+              ],
+              [
+                { text: '🎙️ KorvaTTS: Quang Huy (Nam)', callback_data: 'ag:vp_set_voice:korvatts:quang_huy' },
+                { text: '🦜 VieNeu-TTS (v3 Turbo/v4)', callback_data: 'ag:vp_set_voice:vieneu:default' },
+              ],
+              [{ text: '⚡ Tự động (KorvaTTS → VieNeu → Cloud)', callback_data: 'ag:vp_set_voice:auto:khanh_vy' }],
+            ]
+          );
+          return true;
+        }
+
+        if (action === 'vp_set_voice') {
+          const [eng, vName] = val.split(':');
+          st.ttsEngine = (['auto', 'korvatts', 'vieneu', 'edge', 'google'].includes(eng) ? eng : 'auto') as TtsEnginePreference;
+          st.ttsVoice = vName || 'khanh_vy';
+          st.voicePath = undefined; // re-synthesize with newly chosen voice
+          st.updatedAt = Date.now();
+          await answerCb(`Đã chọn ${st.ttsEngine}:${st.ttsVoice}`);
+          await showVideoPipelineBoard(st, `🎙️ Đã đổi giọng đọc AI sang **${st.ttsEngine.toUpperCase()} (${st.ttsVoice})**!`);
           return true;
         }
 
@@ -1587,7 +1627,7 @@ class AntigravityBotEngine {
           }
           await reply(`🗣️ Dạ ${title}, em Vince đang chuyển văn bản thành giọng đọc tiếng Việt...`);
           try {
-            const tts = await synthesizeVietnameseSpeech(scriptToRead);
+            const tts = await synthesizeVietnameseSpeech(scriptToRead, { engine: st.ttsEngine, voice: st.ttsVoice });
             st.voicePath = tts.voicePath;
             st.updatedAt = Date.now();
             await sendMediaFile('sendAudio', 'audio', tts.voicePath, `🗣️ Giọng lồng tiếng Việt mới (${tts.engine})`);
@@ -1657,7 +1697,7 @@ class AntigravityBotEngine {
               st.editedScript = await rewriteScriptWithAI(st.transcript);
             }
             if (!st.voicePath || !fs.existsSync(st.voicePath)) {
-              const tts = await synthesizeVietnameseSpeech(st.editedScript);
+              const tts = await synthesizeVietnameseSpeech(st.editedScript, { engine: st.ttsEngine, voice: st.ttsVoice });
               st.voicePath = tts.voicePath;
             }
             const parts = await renderFinalVideos({

@@ -13,6 +13,20 @@ const execFileAsync = promisify(execFile);
 export type VideoSourcePlatform = 'youtube' | 'facebook' | 'douyin' | 'tiktok' | 'phimai' | 'direct';
 export type VideoTargetPlatform = 'tiktok' | 'youtube' | 'facebook' | 'douyin';
 export type VideoOrientation = 'vertical' | 'horizontal';
+export type TtsEnginePreference = 'auto' | 'korvatts' | 'vieneu' | 'edge' | 'google';
+
+export const KORVA_VOICES = [
+  { id: 'khanh_vy', label: 'Khánh Vy (Nữ)' },
+  { id: 'ngoc_huyen', label: 'Ngọc Huyền (Nữ)' },
+  { id: 'bao_kim', label: 'Bảo Kim (Nữ)' },
+  { id: 'phuong_linh', label: 'Phương Linh (Nữ)' },
+  { id: 'quynh_nhu', label: 'Quỳnh Như (Nữ)' },
+  { id: 'hoang_nam', label: 'Hoàng Nam (Nam)' },
+  { id: 'quang_huy', label: 'Quang Huy (Nam)' },
+  { id: 'gia_bao', label: 'Gia Bảo (Nam)' },
+  { id: 'huu_dat', label: 'Hữu Đạt (Nam)' },
+  { id: 'thanh_phong', label: 'Thanh Phong (Nam)' },
+] as const;
 
 export interface IDownloadedVideo {
   platform: VideoSourcePlatform;
@@ -495,32 +509,161 @@ function splitTextForTts(text: string, maxLen = 175): string[] {
 
 /**
  * Step 5: Text-to-Speech Vietnamese (Chuyển văn bản thành âm thanh)
- * Prefers local edge-tts (vi-VN-HoaiMyNeural) -> falls back to Google Translate Vietnamese TTS (works 100% on Render cloud!)
+ * Supports:
+ *  1. KorvaTTS (https://github.com/dogenthq/KorvaTTS — 44.1kHz ONNX Vietnamese + English code-switching, 10 voices)
+ *  2. VieNeu-TTS (https://github.com/pnnbao97/VieNeu-TTS — v3 Turbo local SDK & v4 OpenAI-compatible API)
+ *  3. Edge-TTS (vi-VN-HoaiMyNeural / vi-VN-NamMinhNeural)
+ *  4. Google Translate Vietnamese TTS (always-on Render Cloud fallback)
  */
 export async function synthesizeVietnameseSpeech(
   text: string,
-  voice: 'female' | 'male' = 'female'
+  options: { engine?: TtsEnginePreference; voice?: string } | 'female' | 'male' = {}
 ): Promise<{ voicePath: string; voiceFileName: string; engine: string }> {
+  const opts = typeof options === 'string' ? { engine: 'auto' as TtsEnginePreference, voice: options } : options;
+  const preferredEngine: TtsEnginePreference = opts.engine || 'auto';
+  const requestedVoice = (opts.voice || 'khanh_vy').trim();
   const dir = getMediaWorkDir();
   const stamp = Date.now();
   const voiceFileName = `tts_vi_${stamp}.mp3`;
   const voicePath = path.join(dir, voiceFileName);
+  const cleanText = text.replace(/\s+/g, ' ').trim().slice(0, 3800);
+  if (!cleanText) throw new Error('Văn bản trống, không thể tạo giọng đọc.');
 
-  // Priority 1: edge-tts CLI if installed
-  const edgeVoice = voice === 'male' ? 'vi-VN-NamMinhNeural' : 'vi-VN-HoaiMyNeural';
-  try {
-    await execFileAsync('edge-tts', ['--voice', edgeVoice, '--text', text.slice(0, 4000), '--write-media', voicePath], {
-      timeout: 45000,
-    });
-    if (fs.existsSync(voicePath) && fs.statSync(voicePath).size > 1000) {
-      return { voicePath, voiceFileName, engine: `edge-tts (${edgeVoice})` };
+  const creds = globalWorkflowStore.getCredentials() || {};
+  const vieneuApiKey = String(creds.VIENEU_API_KEY || process.env.VIENEU_API_KEY || '').trim();
+  const vieneuBaseUrl = String(creds.VIENEU_BASE_URL || process.env.VIENEU_BASE_URL || 'https://api.vieneu.io/api/v1').replace(/\/+$/, '');
+  const korvaApiUrl = String(creds.KORVATTS_API_URL || process.env.KORVATTS_API_URL || '').replace(/\/+$/, '');
+
+  const tryKorvaTTS = async (): Promise<{ voicePath: string; voiceFileName: string; engine: string } | null> => {
+    const validKorva = KORVA_VOICES.some((v) => v.id === requestedVoice)
+      ? requestedVoice
+      : requestedVoice === 'male'
+        ? 'hoang_nam'
+        : 'khanh_vy';
+
+    // 1a. Remote self-hosted KorvaTTS HTTP endpoint (if configured)
+    if (korvaApiUrl) {
+      try {
+        const res = await axios.post(
+          `${korvaApiUrl}/synthesize`,
+          { text: cleanText, voice: validKorva, lang: 'vi', speed: 1.05 },
+          { responseType: 'arraybuffer', timeout: 60000 }
+        );
+        const wavPath = path.join(dir, `korva_${stamp}.wav`);
+        fs.writeFileSync(wavPath, Buffer.from(res.data));
+        await execFileAsync(getFfmpegBin(), ['-y', '-i', wavPath, '-acodec', 'libmp3lame', '-b:a', '128k', voicePath], { timeout: 30000 });
+        try { fs.unlinkSync(wavPath); } catch { /* ignore */ }
+        if (fs.existsSync(voicePath) && fs.statSync(voicePath).size > 1000) {
+          return { voicePath, voiceFileName, engine: `KorvaTTS API (${validKorva})` };
+        }
+      } catch {
+        // try local CLI
+      }
     }
-  } catch {
-    // fallback to Google TTS HTTP chunks
+
+    // 1b. Local KorvaTTS CLI (`pip install korvatts`, ONNX CPU 44.1kHz)
+    try {
+      const wavPath = path.join(dir, `korva_${stamp}.wav`);
+      await execFileAsync('korvatts', ['synth', cleanText, '-v', validKorva, '-o', wavPath], { timeout: 120000 });
+      if (fs.existsSync(wavPath) && fs.statSync(wavPath).size > 2000) {
+        await execFileAsync(getFfmpegBin(), ['-y', '-i', wavPath, '-acodec', 'libmp3lame', '-b:a', '128k', voicePath], { timeout: 30000 });
+        try { fs.unlinkSync(wavPath); } catch { /* ignore */ }
+        if (fs.existsSync(voicePath) && fs.statSync(voicePath).size > 1000) {
+          return { voicePath, voiceFileName, engine: `KorvaTTS ONNX (${validKorva})` };
+        }
+      }
+    } catch {
+      // not installed locally
+    }
+    return null;
+  };
+
+  const tryVieNeuTTS = async (): Promise<{ voicePath: string; voiceFileName: string; engine: string } | null> => {
+    // 2a. VieNeu-TTS OpenAI-compatible API (works 24/7 on Render Cloud with VIENEU_API_KEY or custom VIENEU_BASE_URL)
+    if (vieneuApiKey || (vieneuBaseUrl && !vieneuBaseUrl.includes('api.vieneu.io'))) {
+      try {
+        const res = await axios.post(
+          `${vieneuBaseUrl}/audio/speech`,
+          {
+            model: 'vieneu-v4',
+            input: cleanText,
+            voice: requestedVoice && requestedVoice !== 'female' && requestedVoice !== 'male' ? requestedVoice : 'default',
+            response_format: 'mp3',
+          },
+          {
+            headers: {
+              'Content-Type': 'application/json',
+              ...(vieneuApiKey ? { Authorization: `Bearer ${vieneuApiKey}` } : {}),
+            },
+            responseType: 'arraybuffer',
+            timeout: 60000,
+          }
+        );
+        fs.writeFileSync(voicePath, Buffer.from(res.data));
+        if (fs.existsSync(voicePath) && fs.statSync(voicePath).size > 1000) {
+          return { voicePath, voiceFileName, engine: 'VieNeu-TTS API' };
+        }
+      } catch {
+        // try local Python SDK
+      }
+    }
+
+    // 2b. Local VieNeu-TTS v3 Turbo Python SDK (`from vieneu import Vieneu`)
+    try {
+      const wavPath = path.join(dir, `vieneu_${stamp}.wav`);
+      const pyScript = [
+        'import sys',
+        'from vieneu import Vieneu',
+        'tts = Vieneu(mode="v3turbo")',
+        'audio = tts.infer(text=sys.argv[1])',
+        'tts.save(audio, sys.argv[2])',
+      ].join('; ');
+      await execFileAsync('python', ['-c', pyScript, cleanText, wavPath], { timeout: 120000 });
+      if (fs.existsSync(wavPath) && fs.statSync(wavPath).size > 2000) {
+        await execFileAsync(getFfmpegBin(), ['-y', '-i', wavPath, '-acodec', 'libmp3lame', '-b:a', '128k', voicePath], { timeout: 30000 });
+        try { fs.unlinkSync(wavPath); } catch { /* ignore */ }
+        if (fs.existsSync(voicePath) && fs.statSync(voicePath).size > 1000) {
+          return { voicePath, voiceFileName, engine: 'VieNeu-TTS v3 Turbo' };
+        }
+      }
+    } catch {
+      // not installed locally
+    }
+    return null;
+  };
+
+  const tryEdgeTTS = async (): Promise<{ voicePath: string; voiceFileName: string; engine: string } | null> => {
+    const edgeVoice = requestedVoice === 'male' || requestedVoice === 'hoang_nam' ? 'vi-VN-NamMinhNeural' : 'vi-VN-HoaiMyNeural';
+    try {
+      await execFileAsync('edge-tts', ['--voice', edgeVoice, '--text', cleanText, '--write-media', voicePath], { timeout: 45000 });
+      if (fs.existsSync(voicePath) && fs.statSync(voicePath).size > 1000) {
+        return { voicePath, voiceFileName, engine: `edge-tts (${edgeVoice})` };
+      }
+    } catch {
+      // not installed
+    }
+    return null;
+  };
+
+  // Order engines according to preference (with automatic resilient fallback!)
+  const order: Array<() => Promise<{ voicePath: string; voiceFileName: string; engine: string } | null>> =
+    preferredEngine === 'vieneu'
+      ? [tryVieNeuTTS, tryKorvaTTS, tryEdgeTTS]
+      : preferredEngine === 'korvatts'
+        ? [tryKorvaTTS, tryVieNeuTTS, tryEdgeTTS]
+        : preferredEngine === 'edge'
+          ? [tryEdgeTTS, tryKorvaTTS, tryVieNeuTTS]
+          : preferredEngine === 'google'
+            ? []
+            : [tryKorvaTTS, tryVieNeuTTS, tryEdgeTTS];
+
+  for (const fn of order) {
+    const hit = await fn();
+    if (hit) return hit;
   }
 
-  // Priority 2: Google TTS Vietnamese chunks + ffmpeg concat (0 VND, works on Render Linux & Windows!)
-  const chunks = splitTextForTts(text.slice(0, 3500), 170);
+  // Always-on fallback: Google TTS Vietnamese chunks + ffmpeg concat (0 VND, works on Render Linux & Windows!)
+  const chunks = splitTextForTts(cleanText, 170);
   if (chunks.length === 0) throw new Error('Văn bản trống, không thể tạo giọng đọc.');
 
   const chunkPaths: string[] = [];

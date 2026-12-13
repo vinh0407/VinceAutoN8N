@@ -78,6 +78,24 @@ export class VinceVideoEditorNode implements INodeType {
         type: 'string' as const,
         default: 'Dịch sang tiếng Việt tự nhiên, viết lại cuốn hút cho TikTok/Reels, bỏ từ thừa.',
       },
+      {
+        name: 'ttsEngine',
+        displayName: 'Engine Giọng Đọc AI Tiếng Việt',
+        type: 'options' as const,
+        default: 'auto',
+        options: [
+          { name: '⚡ Tự động (KorvaTTS → VieNeu-TTS → Cloud)', value: 'auto' },
+          { name: '🎙️ KorvaTTS (ONNX 44.1kHz — Code-switching Việt/Anh)', value: 'korvatts' },
+          { name: '🦜 VieNeu-TTS (v3 Turbo / v4 API — 48kHz)', value: 'vieneu' },
+          { name: '☁️ Cloud TTS (Render 24/7)', value: 'google' },
+        ],
+      },
+      {
+        name: 'ttsVoice',
+        displayName: 'Giọng Đọc (KorvaTTS: khanh_vy, ngoc_huyen, bao_kim, hoang_nam, quang_huy...)',
+        type: 'string' as const,
+        default: 'khanh_vy',
+      },
     ],
     inputs: ['main'],
     outputs: ['main'],
@@ -183,8 +201,10 @@ export class VinceVideoEditorNode implements INodeType {
       context.log('[VideoPipeline] 4/6 Đang sửa đổi văn bản / Việt hóa bằng AI...');
       const rewrittenScript = await rewriteScriptWithAI(stt.text, rewriteInstruction || undefined);
 
-      context.log('[VideoPipeline] 5/6 Đang chuyển văn bản thành âm thanh lồng tiếng Việt (TTS)...');
-      const tts = await synthesizeVietnameseSpeech(rewrittenScript);
+      context.log('[VideoPipeline] 5/6 Đang chuyển văn bản thành âm thanh lồng tiếng Việt (KorvaTTS / VieNeu-TTS)...');
+      const ttsEngine = (String(item.json.ttsEngine || node.parameters.ttsEngine || 'auto') as any);
+      const ttsVoice = String(item.json.ttsVoice || node.parameters.ttsVoice || 'khanh_vy');
+      const tts = await synthesizeVietnameseSpeech(rewrittenScript, { engine: ttsEngine, voice: ttsVoice });
 
       context.log(`[VideoPipeline] 6/6 Đang ghép giọng + Vietsub + cắt clip (${orientation} / ${targetPlatform})...`);
       const parts = await renderFinalVideos({
