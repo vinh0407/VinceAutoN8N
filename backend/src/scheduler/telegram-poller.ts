@@ -131,6 +131,7 @@ export class TelegramPollingManager {
       const dedicatedEnvKeys = [
         'ANTIGRAVITY_BOT_TOKEN',
         'CHINA_VIDEO_BOT_TOKEN',
+        'AFF_MEO_BOT_TOKEN',
         'SHOPEE_TELEGRAM_BOT_TOKEN',
         'FLASH_SALE_TELEGRAM_BOT_TOKEN',
         'VIDEO_AI_TELEGRAM_BOT_TOKEN',
@@ -338,13 +339,18 @@ export class TelegramPollingManager {
     const chinaVideoToken = String(
       globalWorkflowStore.getCredentials()?.CHINA_VIDEO_BOT_TOKEN || process.env.CHINA_VIDEO_BOT_TOKEN || ''
     ).trim();
+    const affMeoToken = String(
+      globalWorkflowStore.getCredentials()?.AFF_MEO_BOT_TOKEN || process.env.AFF_MEO_BOT_TOKEN || ''
+    ).trim();
     const isAntigravityBot =
       Boolean(effectiveBotToken) &&
       ((agToken && effectiveBotToken === agToken) ||
         (chinaVideoToken && effectiveBotToken === chinaVideoToken) ||
+        (affMeoToken && effectiveBotToken === affMeoToken) ||
         effectiveBotToken.startsWith('9037152052:') ||
         effectiveBotToken.startsWith('9058410602:') ||
         effectiveBotToken.startsWith('9233303310:') ||
+        effectiveBotToken.startsWith('9116580784:') ||
         payload.callbackData.startsWith('ag:'));
 
     if (isAntigravityBot) {

@@ -716,8 +716,14 @@ class AntigravityBotEngine {
     const chinaVideoToken = String(
       globalWorkflowStore.getCredentials()?.CHINA_VIDEO_BOT_TOKEN || process.env.CHINA_VIDEO_BOT_TOKEN || ''
     ).trim();
+    const affMeoToken = String(
+      globalWorkflowStore.getCredentials()?.AFF_MEO_BOT_TOKEN || process.env.AFF_MEO_BOT_TOKEN || ''
+    ).trim();
     const isChinaVideoBot =
       botToken.startsWith('9233303310:') || (Boolean(chinaVideoToken) && botToken === chinaVideoToken);
+    const isAffMeoBot =
+      botToken.startsWith('9116580784:') || (Boolean(affMeoToken) && botToken === affMeoToken);
+    const isUtilityBot = isChinaVideoBot || isAffMeoBot;
 
     const reply = async (text: string, inlineKeyboard?: Array<Array<{ text: string; callback_data?: string; url?: string }>>) => {
       const safeText = text.length > 3950 ? `${text.slice(0, 3920)}\n...(đã rút gọn)` : text;
@@ -762,31 +768,62 @@ class AntigravityBotEngine {
     };
 
     const showMainMenu = async () => {
+      if (isAffMeoBot) {
+        const vault = globalMMOVault.read();
+        const affSheetUrl =
+          vault.sheets.shopee?.url ||
+          'https://docs.google.com/spreadsheets/d/1Kwu1NVcbW5SkMiAtm_XXxC_eJriSr-SiSFDqmkfJpiY/edit';
+        const postsSheetUrl =
+          vault.sheets.videoKoc?.url ||
+          'https://docs.google.com/spreadsheets/d/1-77Er_AWE7xOZID2jBC0JOKBpBt4BLo4zPtSI6as764/edit';
+        const driveCfg = getChinaVideoDriveConfig();
+        const totalLinks = vault.links.length;
+        const publishedCount = globalSocialPublisher.readAll().filter((p) => p.status === 'published' || p.status === 'notified').length;
+        await reply(
+          `🛒 **KHO LINK AFF & BÀI VIẾT (@Aff_meo_bot)**\n` +
+            `• Kho link Aff hiện có: **${totalLinks} link** (tự đồng bộ sang Google Sheet & dùng chung cho @ChinaVideo_bot)\n` +
+            `• Bài viết/Video đã đăng: **${publishedCount} bài**\n` +
+            `• Gửi trực tiếp **1 hoặc nhiều link Shopee/Aff** hoặc **file .CSV/.TXT** vào đây để lưu ngay!`,
+          [
+            [
+              { text: '🛒 Gửi link Aff / CSV', callback_data: 'ag:aff_link_mode' },
+              { text: `📋 Xem link Aff (${totalLinks})`, callback_data: 'ag:aff_list' },
+            ],
+            [
+              { text: '📊 Sheet Link Aff', url: affSheetUrl },
+              { text: '📝 Sheet Bài Viết Đã Đăng', url: postsSheetUrl },
+            ],
+            [
+              { text: '☁️ Kho Google Drive', url: driveCfg.rootFolderUrl },
+            ],
+            [
+              { text: '📥 Drive Video Gốc', url: driveCfg.rawFolderUrl || driveCfg.rootFolderUrl },
+              { text: '✅ Drive Video Đã Chỉnh', url: driveCfg.editedFolderUrl || driveCfg.rootFolderUrl },
+            ],
+          ]
+        );
+        return;
+      }
       if (isChinaVideoBot) {
         const data = this.readStore();
         const vidModelId: AIVideoModelId = data.activeVideoModelByChat?.[chatKey] || 'wan2.2';
         const vidSpec = AI_VIDEO_MODELS[vidModelId] || AI_VIDEO_MODELS['wan2.2'];
         const hasQr = fs.existsSync(getQrDonatePath());
         const hasPodcastBg = fs.existsSync(getPodcastBgPath());
-        const sheetUrl = globalMMOVault.read().sheets.shopee?.url || 'https://docs.google.com/spreadsheets/d/1Kwu1NVcbW5SkMiAtm_XXxC_eJriSr-SiSFDqmkfJpiY/edit';
         const driveCfg = getChinaVideoDriveConfig();
         await reply(
-          `🎬 CHINA VIDEO & PODCAST STUDIO (@ChinaVideo_bot)\n` +
-            `• Cơ chế 1: Gửi link Aff hoặc file .CSV → Lưu thẳng vào Google Sheet\n` +
-            `• Cơ chế 2: Gửi Link video (YT/FB/Douyin/TikTok/phimai.upco.vn) HOẶC gửi File Video\n` +
-            `• Chế độ Video Audio / Podcast: Tách tiếng → Lọc & đổi Tiểu Vinh review → Lồng tiếng AI → Ghép lên nền YouTube không tiếng (${hasPodcastBg ? '✅ Đã cài sẵn 2YH1dJ5F_Bk' : '⬜ Chưa tải nền'})\n` +
-            `• Mã QR cuối video: ${hasQr ? '✅ Đã cài sẵn' : '⬜ Chưa cài'} | Model Video AI: ${vidSpec.name}`,
+          `🎬 **CHINA VIDEO & PODCAST STUDIO (@ChinaVideo_bot)**\n` +
+            `• Gửi **Link video** (YT/FB/Douyin/TikTok/phimai.upco.vn) HOẶC **File Video** để tải, lồng tiếng & tách phần\n` +
+            `• Chế độ Video Audio / Podcast: Tách tiếng → Lọc & đổi Tiểu Vinh review → Lồng tiếng AI → Nền YouTube không tiếng (${hasPodcastBg ? '✅ Đã cài sẵn' : '☁️ Tự tải Cloud'})\n` +
+            `• Mã QR cuối video: ${hasQr ? '✅ Đã cài sẵn' : '⬜ Chưa cài'} | Model Video AI: ${vidSpec.name}\n` +
+            `• Link Affiliate & Sheet quản lý riêng tại **@Aff_meo_bot**`,
           [
             [
-              { text: '🛒 Gửi link aff / CSV', callback_data: 'ag:aff_link_mode' },
               { text: '🎬 Link video / Gửi video', callback_data: 'ag:video_link_mode' },
+              { text: '🎧 Video Audio / Podcast', callback_data: 'ag:podcast_mode' },
             ],
             [
-              { text: '🎧 Tạo Video Audio / Podcast', callback_data: 'ag:podcast_mode' },
               { text: '☁️ Drive ChinaVideo', url: driveCfg.rootFolderUrl },
-            ],
-            [
-              { text: '📊 Google Sheet Aff', url: sheetUrl },
               { text: `💳 ${hasQr ? 'Đổi' : 'Cài'} Mã QR`, callback_data: 'ag:qr_upload_mode' },
             ],
             [
@@ -994,10 +1031,35 @@ class AntigravityBotEngine {
       }
       const summary = globalMMOVault.getRevenueSummary();
       const sheetUrl = globalMMOVault.read().sheets.shopee?.url || '';
-      if (!isChinaVideoBot) {
+      if (!isUtilityBot) {
         const data = this.readStore();
         this.recordMemory(data, chatKey, 'link', `Đã lưu ${urls.length} link aff vào Google Sheet: ${urls.join(', ')}`);
         this.writeStore(data);
+      }
+
+      if (isAffMeoBot) {
+        const postsSheetUrl =
+          globalMMOVault.read().sheets.videoKoc?.url ||
+          'https://docs.google.com/spreadsheets/d/1-77Er_AWE7xOZID2jBC0JOKBpBt4BLo4zPtSI6as764/edit';
+        const driveCfg = getChinaVideoDriveConfig();
+        await reply(
+          `✅ Đã nhận **${urls.length} link mới** và lưu vào Google Sheet!\n` +
+            `📦 Kho hiện có: **${summary.totalLinks} link** (${summary.shopeeLinksCount} link Shopee Aff)\n` +
+            `📊 Đồng bộ Google Sheet: ${syncedCount}/${urls.length} dòng thành công.\n\n` +
+            `${savedLines.slice(0, 8).join('\n')}`,
+          [
+            [
+              { text: '🛒 Gửi thêm link Aff', callback_data: 'ag:aff_link_mode' },
+              { text: `📋 Xem link Aff (${summary.totalLinks})`, callback_data: 'ag:aff_list' },
+            ],
+            [
+              { text: '📊 Sheet Link Aff', url: sheetUrl || 'https://docs.google.com/spreadsheets/d/1Kwu1NVcbW5SkMiAtm_XXxC_eJriSr-SiSFDqmkfJpiY/edit' },
+              { text: '📝 Sheet Bài Viết Đã Đăng', url: postsSheetUrl },
+            ],
+            [{ text: '☁️ Kho Google Drive', url: driveCfg.rootFolderUrl }],
+          ]
+        );
+        return;
       }
 
       await reply(
@@ -1748,10 +1810,49 @@ class AntigravityBotEngine {
         await reply('💳 Hãy gửi **1 tấm ảnh Mã QR ủng hộ** vào đây! Em sẽ lưu cố định và tự động ghép 3 giây ở cuối mọi video xuất bản.');
         return true;
       }
+      if (action === 'aff_list') {
+        const vault = globalMMOVault.read();
+        const affSheetUrl =
+          vault.sheets.shopee?.url ||
+          'https://docs.google.com/spreadsheets/d/1Kwu1NVcbW5SkMiAtm_XXxC_eJriSr-SiSFDqmkfJpiY/edit';
+        const postsSheetUrl =
+          vault.sheets.videoKoc?.url ||
+          'https://docs.google.com/spreadsheets/d/1-77Er_AWE7xOZID2jBC0JOKBpBt4BLo4zPtSI6as764/edit';
+        const driveCfg = getChinaVideoDriveConfig();
+        const recent = vault.links.slice(0, 15);
+        await answerCb(`Kho có ${vault.links.length} link Aff`);
+        const body =
+          recent.length === 0
+            ? '📭 Kho link Affiliate hiện đang trống. Hãy dán link Shopee/Aff hoặc gửi file `.CSV` vào đây!'
+            : recent
+                .map((l, idx) => `${idx + 1}. ${l.affiliateUrl || l.originalUrl}`)
+                .join('\n');
+        await reply(
+          `📋 **DANH SÁCH LINK AFFILIATE MỚI NHẤT** (Tổng: **${vault.links.length} link**)\n\n${body}`,
+          [
+            [
+              { text: '📊 Mở Sheet Link Aff', url: affSheetUrl },
+              { text: '📝 Sheet Bài Viết Đã Đăng', url: postsSheetUrl },
+            ],
+            [
+              { text: '☁️ Kho Google Drive', url: driveCfg.rootFolderUrl },
+              { text: '🏠 Menu', callback_data: 'ag:menu' },
+            ],
+          ]
+        );
+        return true;
+      }
       if (action === 'aff_link_mode') {
-        const title = this.getHonorific(this.readStore(), chatKey);
         this.pendingInput.set(chatKey, { type: 'aff_link', expiresAt: Date.now() + 15 * 60 * 1000 });
         await answerCb('Gửi link Affiliate');
+        if (isAffMeoBot) {
+          await reply(
+            `🛒 Hãy dán **1 hoặc nhiều link Affiliate** (Shopee / TikTok Shop / Lazada...) hoặc gửi file **.CSV** vào đây!\n` +
+              `Hệ thống sẽ tự lưu nguyên link vào **Google Sheet (01_Kho_Link_Shopee_Affiliate)** và báo số lượng kho ngay.`
+          );
+          return true;
+        }
+        const title = this.getHonorific(this.readStore(), chatKey);
         await reply(
           `🛒 Dạ ${title}, hãy gửi **1 hoặc nhiều link Affiliate** (Shopee / TikTok Shop / Lazada...) vào đây!\n` +
             `Em Vince sẽ tự động lưu vào **Google Sheet (01_Kho_Link_Shopee_Affiliate)** và báo số lượng kho ngay ạ.`
@@ -2280,7 +2381,7 @@ class AntigravityBotEngine {
         return true;
       }
       if (cmd === 'start') {
-        if (isChinaVideoBot) {
+        if (isUtilityBot) {
           await showMainMenu();
           return true;
         }
@@ -2293,7 +2394,7 @@ class AntigravityBotEngine {
         return true;
       }
       if (cmd === 'setup' || cmd === 'xungho' || cmd === 'ten') {
-        if (isChinaVideoBot) {
+        if (isUtilityBot) {
           await showMainMenu();
           return true;
         }
@@ -2625,8 +2726,12 @@ class AntigravityBotEngine {
       }
 
       // CSV Affiliate Link Import -> Google Sheet (01_Kho_Link_Shopee_Affiliate)
-      if (lowerName.endsWith('.csv') || (isChinaVideoBot && lowerName.endsWith('.txt'))) {
-        await reply(`📊 Đang đọc file CSV "${fileName}" và lưu toàn bộ link Affiliate vào Google Sheet...`);
+      if (lowerName.endsWith('.csv') || (isUtilityBot && lowerName.endsWith('.txt'))) {
+        if (isChinaVideoBot) {
+          await reply('🛒 Từ giờ link Affiliate & file CSV bạn gửi sang bot riêng **@Aff_meo_bot** nhé!');
+          return true;
+        }
+        await reply(`📊 Đang đọc file "${fileName}" và lưu toàn bộ link Affiliate vào Google Sheet...`);
         const file = await this.downloadTelegramFile(botToken, payload.documentFileId);
         if (!file) {
           await reply('❌ Không tải được file CSV từ Telegram. Hãy gửi lại giúp em nhé!');
@@ -2719,10 +2824,18 @@ class AntigravityBotEngine {
 
     // 4. Free-form Vince AI Chat (with natural-language Image/Video AI routing, persistent memory & honorific)
     if (raw) {
+      if (isAffMeoBot) {
+        if (/https?:\/\/[^\s]+/i.test(raw)) {
+          await handleAffLinkSubmission(raw);
+          return true;
+        }
+        await showMainMenu();
+        return true;
+      }
       if (isChinaVideoBot) {
         if (/https?:\/\/[^\s]+/i.test(raw)) {
           if (/(shopee|shp\.ee|lazada|s\.click)/i.test(raw)) {
-            await handleAffLinkSubmission(raw);
+            await reply('🛒 Link Affiliate từ giờ bạn gửi vào bot riêng **@Aff_meo_bot** nhé! Ở đây chỉ nhận Link Video (YouTube / TikTok / Facebook / Douyin / phimai.upco.vn).');
           } else {
             await handleVideoLinkDownload(raw);
           }
