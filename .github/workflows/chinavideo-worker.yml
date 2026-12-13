@@ -45,11 +45,16 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Install FFmpeg, yt-dlp, KorvaTTS & PySceneDetect
+      - name: Start YouTube PO Token Provider (bgutil-ytdlp-pot-provider)
+        run: |
+          docker run -d --name bgutil-pot -p 4416:4416 brainicism/bgutil-ytdlp-pot-provider:latest
+          sleep 3
+
+      - name: Install FFmpeg, yt-dlp, PO Token Plugin, KorvaTTS & PySceneDetect
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg fonts-dejavu-core
-          pip install -q -U yt-dlp korvatts scenedetect
+          pip install -q -U yt-dlp bgutil-ytdlp-pot-provider korvatts scenedetect
 
       - name: Run Video Production Pipeline & Send to Telegram
         env:

@@ -107,14 +107,14 @@ def download_video(url: str, out_mp4: Path) -> str:
         except Exception as e:
             print(f"[TikWM] fallback to yt-dlp: {e}")
 
-    # yt-dlp multi-strategy (YouTube, Facebook, TikTok, Douyin, phimai.upco.vn)
+    # yt-dlp multi-strategy with bgutil PO Token Provider (127.0.0.1:4416)
     attempts = [
-        # 1. Cookie-less iOS/Android client (often bypasses datacenter cookie mismatch)
-        (False, ["-4", "--no-playlist", "--no-warnings", "--no-check-certificates", "--extractor-args", "youtube:player_client=ios,android", "-f", "bestvideo[height<=480][ext=mp4]+bestaudio[ext=m4a]/best[height<=480]/best", "--merge-output-format", "mp4"]),
-        # 2. Cookie-based default with Node JS solver
-        (True, ["-4", "--no-playlist", "--no-warnings", "--no-check-certificates", "--js-runtimes", "node", "--remote-components", "ejs:github", "-f", "18/best[height<=480][ext=mp4]/bestvideo[height<=720]+bestaudio/best", "--merge-output-format", "mp4"]),
-        # 3. Cookie-based tv_simply/web_safari/mweb
-        (True, ["-4", "--no-playlist", "--no-warnings", "--no-check-certificates", "--js-runtimes", "node", "--remote-components", "ejs:github", "--extractor-args", "youtube:player_client=tv_simply,web_safari,mweb", "-f", "best[height<=720]/best", "--merge-output-format", "mp4"]),
+        # 1. Cookie-less mweb + PO Token provider (official 2026 datacenter solution)
+        (False, ["-4", "--no-playlist", "--no-warnings", "--no-check-certificates", "--js-runtimes", "node", "--remote-components", "ejs:github", "--extractor-args", "youtube:player_client=mweb;youtubepot-bgutilhttp:base_url=http://127.0.0.1:4416", "-f", "18/best[height<=480][ext=mp4]/bestvideo[height<=480]+bestaudio/best", "--merge-output-format", "mp4"]),
+        # 2. Cookie-less web + PO Token provider
+        (False, ["-4", "--no-playlist", "--no-warnings", "--no-check-certificates", "--js-runtimes", "node", "--remote-components", "ejs:github", "--extractor-args", "youtube:player_client=web;youtubepot-bgutilhttp:base_url=http://127.0.0.1:4416", "-f", "18/best[height<=480][ext=mp4]/bestvideo[height<=480]+bestaudio/best", "--merge-output-format", "mp4"]),
+        # 3. Cookie-based mweb/web + PO Token provider
+        (True, ["-4", "--no-playlist", "--no-warnings", "--no-check-certificates", "--js-runtimes", "node", "--remote-components", "ejs:github", "--extractor-args", "youtube:player_client=mweb,web;youtubepot-bgutilhttp:base_url=http://127.0.0.1:4416", "-f", "18/best[height<=480][ext=mp4]/bestvideo[height<=720]+bestaudio/best", "--merge-output-format", "mp4"]),
     ]
     last_err = ""
     for use_ck, base_args in attempts:
