@@ -4,6 +4,7 @@ FROM node:20-bookworm-slim
 ENV DEBIAN_FRONTEND=noninteractive \
     PORT=7860 \
     DATA_DIR=/tmp/vinceauto-data \
+    LOCAL_ONLY_BOT_KEYS=CHINA_VIDEO_BOT_TOKEN \
     NODE_ENV=production
 
 # Install Python 3, FFmpeg, Vietnamese-compatible DejaVu fonts, git

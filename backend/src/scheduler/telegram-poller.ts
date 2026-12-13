@@ -122,6 +122,12 @@ export class TelegramPollingManager {
         if (tok && tok.includes(':')) wanted.set(tok, []);
       }
     } else {
+      const excludeKeys = new Set(
+        String(process.env.EXCLUDE_BOT_KEYS || '')
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)
+      );
       const dedicatedEnvKeys = [
         'ANTIGRAVITY_BOT_TOKEN',
         'CHINA_VIDEO_BOT_TOKEN',
@@ -129,7 +135,7 @@ export class TelegramPollingManager {
         'FLASH_SALE_TELEGRAM_BOT_TOKEN',
         'VIDEO_AI_TELEGRAM_BOT_TOKEN',
         'MMO_ADMIN_TELEGRAM_BOT_TOKEN',
-      ];
+      ].filter((k) => !excludeKeys.has(k));
       for (const envKey of dedicatedEnvKeys) {
         const tok = String(creds[envKey] || process.env[envKey] || '').trim();
         if (tok && tok.includes(':') && !wanted.has(tok)) {

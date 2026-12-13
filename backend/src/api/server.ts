@@ -35,7 +35,17 @@ export function createServer() {
   app.use(express.json({ limit: '20mb' }));
   app.use(express.urlencoded({ extended: true }));
 
-  // Health check endpoints (for Render, Railway, UptimeRobot monitoring)
+  // Root & Health check endpoints (for HuggingFace Spaces port 7860, Render, Railway, UptimeRobot)
+  app.get('/', (req, res) => {
+    res.status(200).send(
+      '<!doctype html><html><head><meta charset="utf-8"><title>ChinaVideo Studio (@ChinaVideo_bot)</title></head>' +
+        '<body style="font-family:sans-serif;background:#0f172a;color:#e2e8f0;padding:32px;">' +
+        '<h2>🎬 ChinaVideo Studio (@ChinaVideo_bot) — 24/7 Cloud Online</h2>' +
+        '<p>Status: <b>OK</b> | Health: <a href="/health" style="color:#38bdf8">/health</a></p>' +
+        '</body></html>'
+    );
+  });
+
   app.get('/health', (req, res) => {
     res.status(200).json({
       status: 'ok',
