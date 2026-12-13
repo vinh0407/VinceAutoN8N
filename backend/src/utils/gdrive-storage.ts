@@ -5,7 +5,7 @@ import { globalWorkflowStore } from '../storage/store.js';
 import { globalMMOVault } from '../storage/mmo-vault.js';
 import { globalAccountsStore } from '../storage/accounts-store.js';
 
-export type DriveVideoFolder = 'Video_Goc' | 'Video_Da_Chinh_Sua';
+export type DriveVideoFolder = 'Video_Goc' | 'Video_Da_Chinh_Sua' | 'Video_Nen_Podcast';
 
 export interface IDriveUploadResult {
   uploaded: boolean;

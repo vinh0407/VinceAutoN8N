@@ -682,6 +682,16 @@ export function getQrDonatePath(): string {
   return customPath;
 }
 
+export const PODCAST_BG_YOUTUBE_URL = 'https://youtu.be/2YH1dJ5F_Bk';
+
+export function getPodcastBgPath(): string {
+  const explicit = String(process.env.PODCAST_BG_PATH || '').trim();
+  if (explicit && fs.existsSync(explicit)) return explicit;
+  const dir = path.join(globalWorkflowStore.getDataDir(), 'media');
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+  return path.join(dir, 'podcast_bg_muted.mp4');
+}
+
 export function detectVietnameseLanguage(text: string): boolean {
   const sample = (text || '').trim();
   if (!sample) return false;
@@ -1204,18 +1214,22 @@ export async function renderFinalVideos(options: {
   maxParts?: number;
   blurBackground?: boolean;
   qrImagePath?: string;
+  usePodcastBackground?: boolean;
 }): Promise<IRenderedVideoPart[]> {
   const ffmpeg = getFfmpegBin();
   const dir = getMediaWorkDir();
   const stamp = Date.now();
+  const podcastBg = getPodcastBgPath();
+  const usePodcastLoop = Boolean(options.usePodcastBackground && fs.existsSync(podcastBg));
+  const visualInputPath = usePodcastLoop ? podcastBg : options.sourceVideoPath;
   const rawDuration = (await probeDurationSec(options.sourceVideoPath)) || 30;
   const voiceDuration = options.voiceAudioPath ? await probeDurationSec(options.voiceAudioPath) : 0;
-  const effectiveDuration = Math.max(rawDuration, voiceDuration || 0);
+  const effectiveDuration = usePodcastLoop ? Math.max(voiceDuration || 30, 5) : Math.max(rawDuration, voiceDuration || 0);
   const useBlurBg = options.orientation === 'vertical' && options.blurBackground !== false;
   const qrPath = options.qrImagePath !== undefined ? options.qrImagePath : getQrDonatePath();
 
-  // Step A: Master composite (aspect ratio / blurred 9:16 + optional new Vietnamese voiceover + optional burned Vietsub)
-  const masterPath = path.join(dir, `master_${options.targetPlatform}_${options.orientation}_${stamp}.mp4`);
+  // Step A: Master composite (aspect ratio / blurred 9:16 + optional silent YT podcast loop + new Vietnamese voiceover + Vietsub)
+  const masterPath = path.join(dir, `master_${usePodcastLoop ? 'podcast_' : ''}${options.targetPlatform}_${options.orientation}_${stamp}.mp4`);
   let srtPath = '';
   if (options.vietsubText && options.vietsubText.trim().length > 2) {
     srtPath = path.join(dir, `vietsub_${stamp}.srt`);
@@ -1223,7 +1237,9 @@ export async function renderFinalVideos(options: {
   }
 
   const runMasterRender = async (withSubtitles: boolean) => {
-    const args: string[] = ['-y', '-i', options.sourceVideoPath];
+    const args: string[] = ['-y'];
+    if (usePodcastLoop) args.push('-stream_loop', '-1');
+    args.push('-i', visualInputPath);
     const hasVoice = Boolean(options.voiceAudioPath && fs.existsSync(options.voiceAudioPath));
     if (hasVoice) args.push('-i', options.voiceAudioPath!);
 

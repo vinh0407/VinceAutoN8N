@@ -17,6 +17,8 @@ import {
   renderFinalVideos,
   getMediaWorkDir,
   getQrDonatePath,
+  getPodcastBgPath,
+  PODCAST_BG_YOUTUBE_URL,
   probeDurationSec,
   detectVietnameseLanguage,
   TtsEnginePreference,
@@ -761,31 +763,32 @@ class AntigravityBotEngine {
         const vidModelId: AIVideoModelId = data.activeVideoModelByChat?.[chatKey] || 'wan2.2';
         const vidSpec = AI_VIDEO_MODELS[vidModelId] || AI_VIDEO_MODELS['wan2.2'];
         const hasQr = fs.existsSync(getQrDonatePath());
+        const hasPodcastBg = fs.existsSync(getPodcastBgPath());
         const sheetUrl = globalMMOVault.read().sheets.shopee?.url || 'https://docs.google.com/spreadsheets/d/1Kwu1NVcbW5SkMiAtm_XXxC_eJriSr-SiSFDqmkfJpiY/edit';
         const driveCfg = getChinaVideoDriveConfig();
         await reply(
-          `🎬 CHINA VIDEO & AFFILIATE STUDIO (@ChinaVideo_bot)\n` +
+          `🎬 CHINA VIDEO & PODCAST STUDIO (@ChinaVideo_bot)\n` +
             `• Cơ chế 1: Gửi link Aff hoặc file .CSV → Lưu thẳng vào Google Sheet\n` +
-            `• Cơ chế 2: Gửi Link video (YT/FB/Douyin/TikTok/phimai.upco.vn) HOẶC gửi trực tiếp File Video\n` +
-            `• Lưu trữ đám mây: Tự đẩy lên Google Drive \`ChinaVideo/Video_Goc\` & \`Video_Da_Chinh_Sua\` + tự dọn file tạm cho nhẹ máy\n` +
-            `• Mã QR cuối video: ${hasQr ? '✅ Đã cài sẵn' : '⬜ Chưa cài'}\n` +
-            `• Model Video AI: ${vidSpec.name}`,
+            `• Cơ chế 2: Gửi Link video (YT/FB/Douyin/TikTok/phimai.upco.vn) HOẶC gửi File Video\n` +
+            `• Chế độ Video Audio / Podcast: Tách tiếng → Lọc & đổi Tiểu Vinh review → Lồng tiếng AI → Ghép lên nền YouTube không tiếng (${hasPodcastBg ? '✅ Đã cài sẵn 2YH1dJ5F_Bk' : '⬜ Chưa tải nền'})\n` +
+            `• Mã QR cuối video: ${hasQr ? '✅ Đã cài sẵn' : '⬜ Chưa cài'} | Model Video AI: ${vidSpec.name}`,
           [
             [
               { text: '🛒 Gửi link aff / CSV', callback_data: 'ag:aff_link_mode' },
               { text: '🎬 Link video / Gửi video', callback_data: 'ag:video_link_mode' },
             ],
             [
+              { text: '🎧 Tạo Video Audio / Podcast', callback_data: 'ag:podcast_mode' },
               { text: '☁️ Drive ChinaVideo', url: driveCfg.rootFolderUrl },
+            ],
+            [
               { text: '📊 Google Sheet Aff', url: sheetUrl },
+              { text: `💳 ${hasQr ? 'Đổi' : 'Cài'} Mã QR`, callback_data: 'ag:qr_upload_mode' },
             ],
             [
-              { text: `💳 ${hasQr ? 'Đổi' : 'Cài'} ảnh Mã QR cuối video`, callback_data: 'ag:qr_upload_mode' },
               { text: '🎥 Tạo Video AI', callback_data: 'ag:studio_video' },
-            ],
-            [
               { text: '🎨 Tạo Ảnh AI', callback_data: 'ag:studio_image' },
-              { text: '🎞️ Model Video AI', callback_data: 'ag:vid_models' },
+              { text: '🎞️ Model AI', callback_data: 'ag:vid_models' },
             ],
           ]
         );
@@ -885,6 +888,10 @@ class AntigravityBotEngine {
         [
           { text: '⚡ Full A→Z Dọc (TikTok)', callback_data: 'ag:vp_full:vertical' },
           { text: '⚡ Full A→Z Ngang (FB/YT)', callback_data: 'ag:vp_full:horizontal' },
+        ],
+        [
+          { text: '🎧 Podcast Audio Dọc 9:16 (Nền YT)', callback_data: 'ag:vp_podcast:vertical' },
+          { text: '🎧 Podcast Audio Ngang 16:9 (Nền YT)', callback_data: 'ag:vp_podcast:horizontal' },
         ],
         [
           { text: '⏰ Hẹn giờ đăng mỗi 2 tiếng (TikTok+FB+YT)', callback_data: 'ag:vp_schedule_2h' },
@@ -1662,6 +1669,17 @@ class AntigravityBotEngine {
         await reply(`🎬 Dạ ${title}, ${title} muốn làm video AI chủ đề gì ạ?\n(Mô tả ngắn gọn, em Vince sẽ lên Prompt đạo diễn chuẩn Google Flow Veo 3 + góc máy + âm thanh cho tài khoản ${GOOGLE_PRIMARY_EMAIL} ạ!)`);
         return true;
       }
+      if (action === 'podcast_mode') {
+        this.pendingInput.set(chatKey, { type: 'video_link', expiresAt: Date.now() + 15 * 60 * 1000 });
+        await answerCb('Chế độ Video Audio / Podcast');
+        await reply(
+          `🎧 **CHẾ ĐỘ TẠO VIDEO AUDIO / PODCAST**\n` +
+            `• Video nền không tiếng: ${PODCAST_BG_YOUTUBE_URL} (${fs.existsSync(getPodcastBgPath()) ? '✅ Đã tải sẵn 720p silent loop' : '⬜ Đang chờ tải'})\n\n` +
+            `👉 Hãy gửi **Link video nguồn** (YouTube/TikTok/FB/Douyin...) hoặc **File Video/Audio**, sau đó bấm **🎧 Podcast Audio Dọc 9:16** hoặc **🎧 Podcast Audio Ngang 16:9**!\n` +
+            `Hệ thống sẽ tự tách tiếng → lọc & đổi thành **Tiểu Vinh review** → tạo giọng AI mới → chạy trên nền video YouTube không tiếng + Vietsub + Mã QR cuối video!`
+        );
+        return true;
+      }
       if (action === 'qr_upload_mode') {
         this.pendingInput.set(chatKey, { type: 'qr_upload', expiresAt: Date.now() + 15 * 60 * 1000 });
         await answerCb('Gửi ảnh Mã QR');
@@ -1689,7 +1707,7 @@ class AntigravityBotEngine {
         );
         return true;
       }
-      if (action === 'vp_audio' || action === 'vp_stt' || action === 'vp_ai_edit' || action === 'vp_manual_edit' || action === 'vp_tts' || action === 'vp_voice_menu' || action === 'vp_set_voice' || action === 'vp_split' || action === 'vp_sub' || action === 'vp_blur' || action === 'vp_schedule_2h' || action === 'vp_render' || action === 'vp_full') {
+      if (action === 'vp_audio' || action === 'vp_stt' || action === 'vp_ai_edit' || action === 'vp_manual_edit' || action === 'vp_tts' || action === 'vp_voice_menu' || action === 'vp_set_voice' || action === 'vp_split' || action === 'vp_sub' || action === 'vp_blur' || action === 'vp_schedule_2h' || action === 'vp_render' || action === 'vp_full' || action === 'vp_podcast') {
         const title = this.getHonorific(this.readStore(), chatKey);
         const st = this.videoPipelineByChat.get(chatKey);
         if (!st || !fs.existsSync(st.videoPath)) {
@@ -1926,14 +1944,15 @@ class AntigravityBotEngine {
           return true;
         }
 
-        if (action === 'vp_full') {
+        if (action === 'vp_full' || action === 'vp_podcast') {
+          const isPodcastMode = action === 'vp_podcast';
           const orientation: VideoOrientation = val === 'horizontal' ? 'horizontal' : 'vertical';
           const targetPlatform: VideoTargetPlatform = orientation === 'vertical' ? 'tiktok' : 'youtube';
-          await answerCb('Đang chạy trọn gói A → Z...');
+          await answerCb(isPodcastMode ? 'Đang tạo Video Audio / Podcast...' : 'Đang chạy trọn gói A → Z...');
           await reply(
-            `⚡ Dạ ${title}, em Vince đang chạy **TRỌN GÓI A → Z** (${orientation === 'vertical' ? 'Dọc 9:16 TikTok/Reels/Douyin' : 'Ngang 16:9 YouTube/Facebook'}):\n` +
-              `Tách âm thanh → Whisper STT → AI Việt hóa → Lồng tiếng Việt → Cắt clip nhỏ (${st.splitSeconds || 'nguyên bản'}s) + Vietsub...\n` +
-              `(${title} chờ em khoảng 30–90 giây nhé!)`
+            `${isPodcastMode ? '🎧' : '⚡'} Đang chạy **${isPodcastMode ? 'CHẾ ĐỘ VIDEO AUDIO / PODCAST (Nền YT 2YH1dJ5F_Bk không tiếng)' : 'TRỌN GÓI A → Z'}** (${orientation === 'vertical' ? 'Dọc 9:16 TikTok' : 'Ngang 16:9 YouTube/Facebook'}):\n` +
+              `Tách âm thanh → Whisper STT → Lọc & đổi Tiểu Vinh review → Lồng tiếng AI → ${isPodcastMode ? 'Ghép nền YouTube không tiếng + ' : ''}Cắt clip (${st.splitSeconds || 'nguyên bản'}s) + Vietsub + Mã QR...\n` +
+              `(Chờ khoảng 30–90 giây nhé!)`
           );
           try {
             if (!st.audioPath || !fs.existsSync(st.audioPath)) {
@@ -1959,23 +1978,31 @@ class AntigravityBotEngine {
               targetPlatform,
               splitSeconds: st.splitSeconds,
               blurBackground: st.blurBackground,
+              usePodcastBackground: isPodcastMode,
             });
             st.lastRenderedParts = parts.map((p) => ({ partIndex: p.partIndex, totalParts: p.totalParts, filePath: p.filePath }));
             const affComment = globalSocialPublisher.buildFiveAffLinksComment();
-            await reply(`📝 Kịch bản Vietsub & Lồng tiếng (Tiểu Vinh review):\n${st.editedScript.slice(0, 1500)}`);
+            const driveLinks: string[] = [];
+            await reply(`📝 Kịch bản ${isPodcastMode ? 'Podcast Audio' : 'Vietsub & Lồng tiếng'} (Tiểu Vinh review):\n${st.editedScript.slice(0, 1500)}`);
             for (const p of parts) {
+              const up = await uploadVideoToGoogleDrive(p.filePath, 'Video_Da_Chinh_Sua', p.fileName).catch(() => ({ uploaded: false } as any));
+              if (up?.uploaded && up.fileUrl) driveLinks.push(`• Phần ${p.partIndex}/${p.totalParts}: ${up.fileUrl}`);
               const cap = globalSocialPublisher.buildCaption(st.title, p.partIndex, p.totalParts, orientation === 'vertical' ? 'tiktok' : 'facebook');
               await sendMediaFile(
                 'sendVideo',
                 'video',
                 p.filePath,
-                `${cap}\n(${p.aspectRatio} • ${p.durationSec}s${p.hasVietsub ? ' • Vietsub' : ''} • Lồng tiếng AI)`
+                `${isPodcastMode ? '🎧 [Podcast Audio] ' : ''}${cap}\n(${p.aspectRatio} • ${p.durationSec}s${p.hasVietsub ? ' • Vietsub' : ''} • Lồng tiếng AI)`
               );
             }
+            cleanupOldPipelineMedia(45);
+            if (driveLinks.length > 0) {
+              await reply(`☁️ Đã lưu ${driveLinks.length} video vào Google Drive (ChinaVideo/Video_Da_Chinh_Sua):\n${driveLinks.join('\n')}`);
+            }
             await reply(`💬 Bình luận 5 link bán hàng cho Facebook / YouTube:\n\n${affComment.text}`);
-            await showVideoPipelineBoard(st, `🎉 Hoàn tất TRỌN GÓI A → Z (${parts.length} phần)! Bấm **⏰ Hẹn giờ đăng mỗi 2 tiếng** để xếp lịch đăng tự động!`);
+            await showVideoPipelineBoard(st, `🎉 Hoàn tất ${isPodcastMode ? 'VIDEO PODCAST AUDIO' : 'TRỌN GÓI A → Z'} (${parts.length} phần)! Bấm **⏰ Hẹn giờ đăng mỗi 2 tiếng** để xếp lịch đăng tự động!`);
           } catch (err: any) {
-            await reply(`❌ Dạ ${title}, lỗi khi chạy trọn gói: ${err?.message}`);
+            await reply(`❌ Lỗi khi chạy quy trình: ${err?.message}`);
           }
           return true;
         }
