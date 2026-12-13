@@ -50,6 +50,8 @@ export interface IRenderedVideoPart {
   targetPlatform: VideoTargetPlatform;
   hasVietsub: boolean;
   hasNewVoice: boolean;
+  smartSceneCut?: boolean;
+  remotionSpecPath?: string;
 }
 
 export function getFfmpegBin(): string {
@@ -579,6 +581,21 @@ export async function transcribeAudioToText(audioPath: string): Promise<{ text: 
     }
   }
 
+  // Priority 2: Local OpenAI Whisper CLI (https://github.com/openai/whisper) if installed on host
+  try {
+    const outDir = getMediaWorkDir();
+    await execFileAsync('whisper', [audioPath, '--model', 'base', '--output_format', 'txt', '--output_dir', outDir], {
+      timeout: 180000,
+    });
+    const txtPath = path.join(outDir, `${path.basename(audioPath, path.extname(audioPath))}.txt`);
+    if (fs.existsSync(txtPath)) {
+      const localText = fs.readFileSync(txtPath, 'utf-8').trim();
+      if (localText) return { text: localText, engine: 'openai-whisper-local' };
+    }
+  } catch {
+    // whisper CLI not installed
+  }
+
   return {
     text: '(Video không có lời thoại rõ hoặc chưa cấu hình CLOUDFLARE_AI_API_KEY cho Whisper ASR)',
     engine: 'fallback-empty',
@@ -872,7 +889,106 @@ export function generateVietsubSrt(scriptText: string, totalDurationSec: number,
 }
 
 /**
- * Step 7 & 8: Split into parts + Burn Vietsub + Replace Voiceover + Format Horizontal (16:9) or Vertical (9:16)
+ * Smart Scene-Boundary Detection via PySceneDetect (https://github.com/Breakthrough/PySceneDetect)
+ * with 24/7 FFmpeg scene-change filter fallback (works on Render Linux without Python).
+ */
+export async function detectSmartSceneCuts(videoPath: string, totalDurationSec: number, targetSplitSec: number, maxParts = 6): Promise<{ cuts: number[]; engine: string }> {
+  const sceneTimes: number[] = [];
+  let engine = 'fixed-interval';
+
+  // Priority 1: PySceneDetect CLI (`scenedetect`) if installed
+  try {
+    const csvDir = getMediaWorkDir();
+    await execFileAsync('scenedetect', ['-i', videoPath, '-o', csvDir, 'detect-content', 'list-scenes', '-n'], {
+      timeout: 45000,
+    });
+    const base = path.basename(videoPath, path.extname(videoPath));
+    const csvPath = path.join(csvDir, `${base}-Scenes.csv`);
+    if (fs.existsSync(csvPath)) {
+      const lines = fs.readFileSync(csvPath, 'utf-8').split(/\r?\n/).slice(2);
+      for (const l of lines) {
+        const cols = l.split(',');
+        const startSec = parseFloat(cols[3] || '');
+        if (!Number.isNaN(startSec) && startSec > 2 && startSec < totalDurationSec - 2) {
+          sceneTimes.push(startSec);
+        }
+      }
+      try { fs.unlinkSync(csvPath); } catch { /* ignore */ }
+      if (sceneTimes.length > 0) engine = 'pyscenedetect';
+    }
+  } catch {
+    // fallback to FFmpeg scene-change detector
+  }
+
+  // Priority 2: FFmpeg native scene-change filter (works 24/7 on Render Cloud!)
+  if (sceneTimes.length === 0) {
+    try {
+      const { stderr } = await execFileAsync(
+        getFfmpegBin(),
+        ['-i', videoPath, '-vf', "select='gt(scene,0.35)',showinfo", '-f', 'null', '-'],
+        { timeout: 45000 }
+      );
+      const matches = String(stderr || '').matchAll(/pts_time:(\d+(?:\.\d+)?)/g);
+      for (const m of matches) {
+        const t = parseFloat(m[1]);
+        if (!Number.isNaN(t) && t > 2 && t < totalDurationSec - 2) sceneTimes.push(t);
+      }
+      if (sceneTimes.length > 0) engine = 'ffmpeg-scene-detect';
+    } catch {
+      // ignore
+    }
+  }
+
+  // Snap split boundaries to nearest detected visual scene cut within ±8 seconds
+  const cuts: number[] = [0];
+  let cursor = 0;
+  while (cursor + targetSplitSec < totalDurationSec - 3 && cuts.length < maxParts) {
+    const ideal = cursor + targetSplitSec;
+    const nearby = sceneTimes
+      .filter((t) => Math.abs(t - ideal) <= Math.min(8, targetSplitSec * 0.3) && t > cursor + 5)
+      .sort((a, b) => Math.abs(a - ideal) - Math.abs(b - ideal))[0];
+    const nextCut = nearby ?? ideal;
+    cuts.push(Number(nextCut.toFixed(2)));
+    cursor = nextCut;
+  }
+  cuts.push(Number(totalDurationSec.toFixed(2)));
+  return { cuts, engine };
+}
+
+/**
+ * Export Remotion-compatible composition props JSON (https://github.com/remotion-dev/remotion)
+ */
+export function writeRemotionPropsSpec(options: {
+  videoPath: string;
+  audioPath?: string;
+  vietsubText?: string;
+  durationSec: number;
+  orientation: VideoOrientation;
+  outPath: string;
+}): string {
+  const words = (options.vietsubText || '').replace(/\s+/g, ' ').trim().split(' ').filter(Boolean);
+  const cues: Array<{ startMs: number; endMs: number; text: string }> = [];
+  const stepMs = Math.round(((options.durationSec || 15) * 1000) / Math.max(Math.ceil(words.length / 8), 1));
+  for (let i = 0; i < words.length; i += 8) {
+    const idx = Math.floor(i / 8);
+    cues.push({ startMs: idx * stepMs, endMs: (idx + 1) * stepMs, text: words.slice(i, i + 8).join(' ') });
+  }
+  const spec = {
+    compositionId: options.orientation === 'vertical' ? 'VinceShorts9x16' : 'VinceYouTube16x9',
+    fps: 30,
+    width: options.orientation === 'vertical' ? 1080 : 1920,
+    height: options.orientation === 'vertical' ? 1920 : 1080,
+    durationInFrames: Math.max(30, Math.round((options.durationSec || 15) * 30)),
+    videoSrc: options.videoPath,
+    audioSrc: options.audioPath || null,
+    captions: cues,
+  };
+  fs.writeFileSync(options.outPath, JSON.stringify(spec, null, 2), 'utf-8');
+  return options.outPath;
+}
+
+/**
+ * Step 7 & 8: Split into parts (with PySceneDetect / FFmpeg Smart Scene Cuts) + Burn Vietsub + Replace Voiceover + Format 16:9 / 9:16
  */
 export async function renderFinalVideos(options: {
   sourceVideoPath: string;
@@ -943,6 +1059,14 @@ export async function renderFinalVideos(options: {
   const splitSec = Math.max(0, Number(options.splitSeconds || 0));
   const maxParts = Math.min(Math.max(Number(options.maxParts || 5), 1), 8);
   const aspectRatioLabel = options.orientation === 'vertical' ? '9:16 (Dọc)' : '16:9 (Ngang)';
+  const remotionSpecPath = writeRemotionPropsSpec({
+    videoPath: masterPath,
+    audioPath: options.voiceAudioPath,
+    vietsubText: options.vietsubText,
+    durationSec: masterDur,
+    orientation: options.orientation,
+    outPath: path.join(dir, `remotion_props_${stamp}.json`),
+  });
 
   // If no split requested or video shorter than splitSec, return master as Part 1/1
   if (!splitSec || masterDur <= splitSec + 3) {
@@ -958,24 +1082,28 @@ export async function renderFinalVideos(options: {
         targetPlatform: options.targetPlatform,
         hasVietsub: burnedVietsub,
         hasNewVoice: Boolean(options.voiceAudioPath),
+        smartSceneCut: false,
+        remotionSpecPath,
       },
     ];
   }
 
-  // Step B: Cut master video into multiple smaller clips
-  const totalParts = Math.min(Math.ceil(masterDur / splitSec), maxParts);
+  // Step B: Cut master video into multiple smaller clips snapped to PySceneDetect / FFmpeg scene boundaries
+  const { cuts, engine: sceneEngine } = await detectSmartSceneCuts(masterPath, masterDur, splitSec, maxParts);
+  const totalParts = Math.max(1, cuts.length - 1);
   const parts: IRenderedVideoPart[] = [];
   for (let i = 0; i < totalParts; i++) {
-    const startSec = i * splitSec;
+    const startSec = cuts[i];
+    const segDur = Math.max(2, cuts[i + 1] - startSec);
     const partName = `part${i + 1}of${totalParts}_${options.targetPlatform}_${options.orientation}_${stamp}.mp4`;
     const partPath = path.join(dir, partName);
     await execFileAsync(
       ffmpeg,
-      ['-y', '-ss', String(startSec), '-i', masterPath, '-t', String(splitSec), '-c', 'copy', '-movflags', '+faststart', partPath],
+      ['-y', '-ss', String(startSec), '-i', masterPath, '-t', String(segDur), '-c', 'copy', '-movflags', '+faststart', partPath],
       { timeout: 60000 }
     );
     if (fs.existsSync(partPath) && fs.statSync(partPath).size > 5000) {
-      const partDur = (await probeDurationSec(partPath)) || Math.min(splitSec, Math.max(1, masterDur - startSec));
+      const partDur = (await probeDurationSec(partPath)) || Math.round(segDur);
       parts.push({
         partIndex: i + 1,
         totalParts,
@@ -987,6 +1115,8 @@ export async function renderFinalVideos(options: {
         targetPlatform: options.targetPlatform,
         hasVietsub: burnedVietsub,
         hasNewVoice: Boolean(options.voiceAudioPath),
+        smartSceneCut: sceneEngine !== 'fixed-interval',
+        remotionSpecPath,
       });
     }
   }
