@@ -5,6 +5,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { globalWorkflowStore } from '../storage/store.js';
 import { globalMMOVault } from '../storage/mmo-vault.js';
 import { globalAccountsStore } from '../storage/accounts-store.js';
+import { deleteFileFromGoogleDrive } from '../utils/gdrive-storage.js';
 
 export type PublishPlatform = 'tiktok' | 'facebook' | 'youtube';
 
@@ -18,10 +19,14 @@ export interface IScheduledVideoPost {
   title: string;
   caption: string;
   commentText: string; // 5 affiliate links for Facebook / YouTube
+  affLinks?: string[];
   videoPath: string;
-  scheduledAt: string; // ISO string (2 hours apart!)
+  driveFileId?: string;
+  scheduledAt: string; // ISO string (Part 1 = immediate, then 2 hours apart!)
   status: 'scheduled' | 'published' | 'notified' | 'failed';
   postUrl?: string;
+  deletedFromDrive?: boolean;
+  loggedToSheet?: boolean;
   error?: string;
   createdAt: string;
 }
@@ -53,51 +58,53 @@ class SocialPublishScheduler {
   }
 
   /** Pick up to 5 affiliate links from the Google Sheet / MMO Vault for Facebook & YouTube comments. */
-  buildFiveAffLinksComment(): { text: string; count: number } {
+  buildFiveAffLinksComment(): { text: string; count: number; urls: string[] } {
     const vault = globalMMOVault.read();
     const pool = vault.links.filter((l) => l.affiliateUrl || l.originalUrl);
     if (pool.length === 0) {
       return {
         text: '🛒 Xem thêm sản phẩm ưu đãi từ Tiểu Vinh review! (Gửi thêm link aff hoặc file CSV vào @ChinaVideo_bot để tự động điền 5 link bán hàng)',
         count: 0,
+        urls: [],
       };
     }
-    // Rotate / pick 5 distinct links
     const picked = pool.slice(0, 5);
+    const urls = picked.map((l) => l.affiliateUrl || l.originalUrl);
     const lines = picked.map((l, idx) => `${idx + 1}. ${l.note && l.note.length < 60 ? `${l.note}: ` : ''}${l.affiliateUrl || l.originalUrl}`);
     return {
       text: `🛒 5 LINK MUA HÀNG ƯU ĐÃI (Tiểu Vinh review):\n${lines.join('\n')}`,
       count: picked.length,
+      urls,
     };
   }
 
   buildCaption(title: string, partIndex: number, totalParts: number, platform: PublishPlatform): string {
-    const partTag = totalParts > 1 ? ` [Phần ${partIndex}/${totalParts}]` : '';
+    const partTag = ` — Phần ${partIndex}/${totalParts}`;
     const cleanTitle = title.slice(0, 120);
     if (platform === 'tiktok') {
-      return `${cleanTitle}${partTag} — Tiểu Vinh review\n\n#xuhuong #ai #tieuvinhreview #reviewphim #viral`;
+      return `${cleanTitle}${partTag} | Tiểu Vinh review\n\n#xuhuong #ai #tieuvinhreview #reviewphim #viral`;
     }
     return (
-      `${cleanTitle}${partTag} — Tiểu Vinh review\n\n` +
+      `${cleanTitle}${partTag} | Tiểu Vinh review\n\n` +
       `👇 5 link sản phẩm ưu đãi ở phần bình luận bên dưới!\n` +
       `#tieuvinhreview #xuhuong #ai`
     );
   }
 
   /**
-   * Schedule all cut video parts 2 hours apart (+0h, +2h, +4h, ...) across selected platforms.
+   * Schedule all approved video parts: Part 1 publishes IMMEDIATELY, subsequent parts 2 hours apart (+2h, +4h, ...)
    */
   schedulePartsEvery2Hours(options: {
     chatId: string;
     botToken: string;
     title: string;
-    parts: Array<{ partIndex: number; totalParts: number; filePath: string }>;
+    parts: Array<{ partIndex: number; totalParts: number; filePath: string; driveFileId?: string }>;
     platforms: PublishPlatform[];
     intervalHours?: number;
   }): IScheduledVideoPost[] {
     const list = this.readAll();
     const intervalMs = Math.max(1, options.intervalHours || 2) * 60 * 60 * 1000;
-    const baseTime = Date.now() + 60_000; // Part 1 triggers in ~1 min, Part 2 in +2h, Part 3 in +4h...
+    const baseTime = Date.now(); // Part 1 publishes IMMEDIATELY, Part 2 in +2h, Part 3 in +4h...
     const created: IScheduledVideoPost[] = [];
     const affComment = this.buildFiveAffLinksComment();
 
@@ -115,7 +122,9 @@ class SocialPublishScheduler {
           title: options.title,
           caption: this.buildCaption(options.title, part.partIndex, part.totalParts, plat),
           commentText: plat === 'facebook' || plat === 'youtube' ? affComment.text : '',
+          affLinks: affComment.urls,
           videoPath: part.filePath,
+          driveFileId: part.driveFileId,
           scheduledAt: scheduledIso,
           status: 'scheduled',
           createdAt: new Date().toISOString(),
@@ -126,6 +135,8 @@ class SocialPublishScheduler {
     }
 
     this.writeAll(list);
+    // Immediately kick off Part 1 publishing!
+    void this.tick();
     return created;
   }
 
@@ -190,14 +201,35 @@ class SocialPublishScheduler {
           if (fbRes.ok) {
             job.status = 'published';
             job.postUrl = fbRes.postUrl;
+            // Log published video + post URL + 5 Aff links to Google Sheet (03_Video_TikTok_Reels_KOC)
+            const affStr = (job.affLinks || []).join(' | ');
+            const sheetSync = await globalMMOVault.syncRowToGoogleSheet('videoKoc', [
+              job.id,
+              new Date().toISOString(),
+              'facebook',
+              fbRes.postUrl || '',
+              affStr,
+              `${job.title} — Phần ${job.partIndex}/${job.totalParts}`,
+              'Đã đăng & Đã xóa Drive',
+            ]);
+            job.loggedToSheet = sheetSync.synced;
+            // Delete from Google Drive once all jobs sharing this driveFileId are done
+            const stillPendingSameFile = job.driveFileId
+              ? list.some((other) => other.id !== job.id && other.driveFileId === job.driveFileId && other.status === 'scheduled')
+              : false;
+            if (job.driveFileId && !stillPendingSameFile) {
+              job.deletedFromDrive = await deleteFileFromGoogleDrive(job.driveFileId);
+            }
             dirty = true;
             await axios
               .post(`https://api.telegram.org/bot${job.botToken}/sendMessage`, {
                 chat_id: job.chatId,
                 text:
-                  `✅ ĐÃ TỰ ĐỘNG ĐĂNG FACEBOOK (Tiểu Vinh review) — Phần ${job.partIndex}/${job.totalParts}!\n` +
-                  `🔗 Link bài đăng: ${fbRes.postUrl}\n` +
-                  `🛒 Đã tự bình luận 5 link bán hàng Affiliate!`,
+                  `✅ ĐÃ ĐĂNG FACEBOOK (Tiểu Vinh review): **${job.title} — Phần ${job.partIndex}/${job.totalParts}**!\n` +
+                  `🔗 Link video: ${fbRes.postUrl}\n` +
+                  `🛒 Đã tự bình luận ${(job.affLinks || []).length} link bán hàng Affiliate!\n` +
+                  `📊 Cập nhật Google Sheet: ${job.loggedToSheet ? '✅ Đã ghi' : '⚠️ Chưa đồng bộ'}\n` +
+                  `🗑️ Dọn Google Drive: ${job.deletedFromDrive ? '✅ Đã xóa bản nháp khỏi Drive' : '⏳ Chờ xong các kênh khác'}`,
               })
               .catch(() => undefined);
             continue;
@@ -208,14 +240,33 @@ class SocialPublishScheduler {
           dirty = true;
         } else {
           job.status = 'notified';
+          // Log scheduled TikTok/YouTube publish dispatch to Google Sheet
+          const affStr = (job.affLinks || []).join(' | ');
+          const sheetSync = await globalMMOVault.syncRowToGoogleSheet('videoKoc', [
+            job.id,
+            new Date().toISOString(),
+            job.platform,
+            path.basename(job.videoPath),
+            affStr,
+            `${job.title} — Phần ${job.partIndex}/${job.totalParts}`,
+            'Đã đến giờ đăng',
+          ]);
+          job.loggedToSheet = sheetSync.synced;
+          const stillPendingSameFile = job.driveFileId
+            ? list.some((other) => other.id !== job.id && other.driveFileId === job.driveFileId && other.status === 'scheduled')
+            : false;
+          if (job.driveFileId && !stillPendingSameFile) {
+            job.deletedFromDrive = await deleteFileFromGoogleDrive(job.driveFileId);
+          }
           dirty = true;
         }
 
         // Send ready-to-publish notification with exact caption (#xuhuong #ai) & 5 Aff links comment
         const msg =
-          `⏰ ĐẾN GIỜ ĐĂNG **${job.platform.toUpperCase()}** — Phần ${job.partIndex}/${job.totalParts}!\n\n` +
+          `⏰ ĐẾN GIỜ ĐĂNG **${job.platform.toUpperCase()}** — **${job.title} — Phần ${job.partIndex}/${job.totalParts}**!\n\n` +
           `📝 Caption:\n${job.caption}` +
-          (job.commentText ? `\n\n💬 Bình luận 5 link bán hàng:\n${job.commentText}` : '');
+          (job.commentText ? `\n\n💬 Bình luận 5 link bán hàng:\n${job.commentText}` : '') +
+          `\n\n📊 Google Sheet: ${job.loggedToSheet ? '✅ Đã cập nhật' : '—'} | 🗑️ Drive: ${job.deletedFromDrive ? '✅ Đã dọn' : '—'}`;
         await axios
           .post(`https://api.telegram.org/bot${job.botToken}/sendMessage`, { chat_id: job.chatId, text: msg.slice(0, 3950) })
           .catch(() => undefined);

@@ -146,6 +146,14 @@ function doPost(e) {
         JSON.stringify({ ok: true, fileId: saved.getId(), fileUrl: saved.getUrl(), folderUrl: targetFolder.getUrl(), rootFolderUrl: rootFolder.getUrl() })
       ).setMimeType(ContentService.MimeType.JSON);
     }
+    if (body.action === 'deleteVideo' && body.fileId) {
+      try {
+        DriveApp.getFileById(body.fileId).setTrashed(true);
+        return ContentService.createTextOutput(JSON.stringify({ ok: true, deleted: body.fileId })).setMimeType(ContentService.MimeType.JSON);
+      } catch (ex) {
+        return ContentService.createTextOutput(JSON.stringify({ ok: false, error: String(ex) })).setMimeType(ContentService.MimeType.JSON);
+      }
+    }
     const category = body.category || 'shopee';
     const row = Array.isArray(body.row) ? body.row : [new Date().toISOString(), JSON.stringify(body)];
     const props = PropertiesService.getScriptProperties();

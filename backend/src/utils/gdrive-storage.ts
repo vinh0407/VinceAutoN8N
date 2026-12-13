@@ -9,6 +9,7 @@ export type DriveVideoFolder = 'Video_Goc' | 'Video_Da_Chinh_Sua' | 'Video_Nen_P
 
 export interface IDriveUploadResult {
   uploaded: boolean;
+  fileId?: string;
   fileUrl?: string;
   folderUrl?: string;
   method?: 'drive-api-v3' | 'apps-script' | 'skipped';
@@ -118,7 +119,7 @@ export async function uploadVideoToGoogleDrive(
       const fileId = String(res.data?.id || '');
       const fileUrl = String(res.data?.webViewLink || (fileId ? `https://drive.google.com/file/d/${fileId}/view` : ''));
       if (fileId) {
-        return { uploaded: true, fileUrl, folderUrl: targetFolderUrl, method: 'drive-api-v3' };
+        return { uploaded: true, fileId, fileUrl, folderUrl: targetFolderUrl, method: 'drive-api-v3' };
       }
     } catch (err: any) {
       console.warn(`[GDrive] Drive API v3 upload failed: ${err?.message}`);
@@ -145,6 +146,7 @@ export async function uploadVideoToGoogleDrive(
       if (res.data?.ok && res.data?.fileUrl) {
         return {
           uploaded: true,
+          fileId: res.data.fileId ? String(res.data.fileId) : undefined,
           fileUrl: String(res.data.fileUrl),
           folderUrl: String(res.data.folderUrl || targetFolderUrl),
           method: 'apps-script',
@@ -161,6 +163,44 @@ export async function uploadVideoToGoogleDrive(
     method: 'skipped',
     note: `Thư mục Google Drive: ChinaVideo/${subfolder}`,
   };
+}
+
+/**
+ * Delete a published video file from Google Drive (ChinaVideo/Video_Da_Chinh_Sua) to keep Drive clean!
+ */
+export async function deleteFileFromGoogleDrive(fileId?: string): Promise<boolean> {
+  if (!fileId) return false;
+  const creds = globalWorkflowStore.getCredentials() || {};
+  const googleAcc = globalAccountsStore.getDefaultByPlatform('google');
+  const accessToken = String(
+    creds.GOOGLE_DRIVE_ACCESS_TOKEN ||
+      process.env.GOOGLE_DRIVE_ACCESS_TOKEN ||
+      googleAcc?.token ||
+      ''
+  ).trim();
+
+  if (accessToken.startsWith('ya29.')) {
+    try {
+      await axios.delete(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}`, {
+        headers: { Authorization: `Bearer ${accessToken}` },
+        timeout: 15000,
+      });
+      return true;
+    } catch {
+      // try apps script fallback
+    }
+  }
+
+  const appsScriptUrl = globalMMOVault.read().appsScriptWebhookUrl;
+  if (appsScriptUrl && appsScriptUrl.startsWith('http')) {
+    try {
+      const res = await axios.post(appsScriptUrl, { action: 'deleteVideo', fileId }, { timeout: 15000 });
+      if (res.data?.ok) return true;
+    } catch {
+      // ignore
+    }
+  }
+  return false;
 }
 
 /**

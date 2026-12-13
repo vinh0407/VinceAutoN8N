@@ -166,7 +166,8 @@ export interface IVideoPipelineState {
   blurBackground: boolean;
   ttsEngine: TtsEnginePreference;
   ttsVoice: string;
-  lastRenderedParts?: Array<{ partIndex: number; totalParts: number; filePath: string }>;
+  lastRenderedParts?: Array<{ partIndex: number; totalParts: number; filePath: string; fileName?: string; driveFileId?: string; driveFileUrl?: string }>;
+  approved?: boolean;
   updatedAt: number;
 }
 
@@ -1725,7 +1726,7 @@ class AntigravityBotEngine {
         );
         return true;
       }
-      if (action === 'vp_dur' || action === 'vp_dur_menu' || action === 'vp_audio' || action === 'vp_stt' || action === 'vp_ai_edit' || action === 'vp_manual_edit' || action === 'vp_tts' || action === 'vp_voice_menu' || action === 'vp_set_voice' || action === 'vp_split' || action === 'vp_sub' || action === 'vp_blur' || action === 'vp_schedule_2h' || action === 'vp_render' || action === 'vp_full' || action === 'vp_podcast') {
+      if (action === 'vp_dur' || action === 'vp_dur_menu' || action === 'vp_approve' || action === 'vp_reject' || action === 'vp_audio' || action === 'vp_stt' || action === 'vp_ai_edit' || action === 'vp_manual_edit' || action === 'vp_tts' || action === 'vp_voice_menu' || action === 'vp_set_voice' || action === 'vp_split' || action === 'vp_sub' || action === 'vp_blur' || action === 'vp_schedule_2h' || action === 'vp_render' || action === 'vp_full' || action === 'vp_podcast') {
         const title = this.getHonorific(this.readStore(), chatKey);
         const st = this.videoPipelineByChat.get(chatKey);
         if (!st || !fs.existsSync(st.videoPath)) {
@@ -1813,6 +1814,57 @@ class AntigravityBotEngine {
           return true;
         }
 
+        if (action === 'vp_approve') {
+          const parts = st.lastRenderedParts || [];
+          if (parts.length === 0) {
+            await answerCb('Chưa có video nào để duyệt');
+            await reply('⚠️ Chưa có video thành phẩm nào để duyệt. Hãy chạy quy trình tạo video trước nhé!');
+            return true;
+          }
+          await answerCb('Đang duyệt & up toàn bộ lên Drive...');
+          await reply(`✅ ĐÃ DUYỆT **${parts.length} phần**! Đang upload toàn bộ lên Google Drive \`ChinaVideo/Video_Da_Chinh_Sua\`...`);
+          const driveLinks: string[] = [];
+          for (const p of parts) {
+            const safeTitle = st.title.replace(/[^\p{L}\p{N}\s_-]/gu, '').trim().slice(0, 45) || 'Video';
+            const uploadName = `${safeTitle}_Phan_${p.partIndex}of${p.totalParts}.mp4`;
+            const up = await uploadVideoToGoogleDrive(p.filePath, 'Video_Da_Chinh_Sua', uploadName).catch(() => ({ uploaded: false } as any));
+            if (up?.uploaded) {
+              p.driveFileId = up.fileId;
+              p.driveFileUrl = up.fileUrl;
+              driveLinks.push(`• Phần ${p.partIndex}/${p.totalParts}: ${up.fileUrl}`);
+            }
+          }
+          st.approved = true;
+          st.updatedAt = Date.now();
+          const driveFolderUrl = getChinaVideoDriveConfig().editedFolderUrl || getChinaVideoDriveConfig().rootFolderUrl;
+          await reply(
+            `☁️ **ĐÃ DUYỆT & ĐƯA LÊN GOOGLE DRIVE (Video_Da_Chinh_Sua)**\n` +
+              `• Video: **${st.title}** (${parts.length} phần)\n` +
+              (driveLinks.length > 0 ? `${driveLinks.join('\n')}\n\n` : `• Thư mục Drive: ${driveFolderUrl}\n\n`) +
+              `👉 Bấm nút bên dưới để **đăng Phần 1 liền ngay lập tức**, các phần tiếp theo tự động đăng **cách nhau 2 tiếng** (đăng xong phần nào tự xóa khỏi Drive & cập nhật Google Sheet kèm link video + 5 link Aff)!`,
+            [
+              [{ text: '⏰ Hẹn giờ đăng ngay (Phần 1 liền • +2h/phần)', callback_data: 'ag:vp_schedule_2h' }],
+              [{ text: '☁️ Mở Drive Video_Da_Chinh_Sua', url: driveFolderUrl }],
+            ]
+          );
+          return true;
+        }
+
+        if (action === 'vp_reject') {
+          const parts = st.lastRenderedParts || [];
+          for (const p of parts) {
+            if (p.filePath && fs.existsSync(p.filePath)) {
+              try { fs.unlinkSync(p.filePath); } catch { /* ignore */ }
+            }
+          }
+          st.lastRenderedParts = undefined;
+          st.approved = false;
+          st.updatedAt = Date.now();
+          await answerCb('Đã từ chối & xóa bản nháp');
+          await showVideoPipelineBoard(st, `❌ Đã từ chối & xóa **${parts.length} bản nháp**! Bạn có thể đổi giọng / chỉnh thông số bên dưới rồi chạy lại nhé.`);
+          return true;
+        }
+
         if (action === 'vp_schedule_2h') {
           const partsToSchedule =
             st.lastRenderedParts && st.lastRenderedParts.length > 0
@@ -1829,15 +1881,16 @@ class AntigravityBotEngine {
           const affInfo = globalSocialPublisher.buildFiveAffLinksComment();
           const lines = partsToSchedule.map((p, idx) => {
             const job = scheduled[idx * 3];
-            const when = job ? this.formatVNTime(job.scheduledAt) : `+${idx * 2}h`;
-            return `• Phần ${p.partIndex}/${p.totalParts}: ⏰ **${when}** (TikTok • Facebook • YouTube)`;
+            const when = idx === 0 ? 'ĐĂNG NGAY LẬP TỨC' : job ? this.formatVNTime(job.scheduledAt) : `+${idx * 2}h`;
+            return `• **${st.title.slice(0, 45)} — Phần ${p.partIndex}/${p.totalParts}**: ⏰ ${when}`;
           });
-          await answerCb(`Đã hẹn giờ ${partsToSchedule.length} phần (cách nhau 2 tiếng)`);
+          await answerCb(`Đang đăng Phần 1 liền & hẹn giờ ${partsToSchedule.length} phần!`);
           await reply(
-            `⏰ ĐÃ XẾP LỊCH ĐĂNG TỰ ĐỘNG CÁCH NHAU 2 TIẾNG!\n\n` +
+            `🚀 **ĐÃ KÍCH HOẠT LỊCH ĐĂNG TỰ ĐỘNG (PHẦN 1 ĐĂNG LIỀN • CÁCH NHAU 2 TIẾNG)!**\n\n` +
               `${lines.join('\n')}\n\n` +
+              `✅ Video nào đăng xong sẽ **tự xóa khỏi Drive** & **cập nhật Google Sheet** kèm link video + ${affInfo.count} link Aff!\n` +
               `🏷️ Hashtag TikTok: \`#xuhuong #ai #tieuvinhreview\`\n` +
-              `🛒 Bình luận Facebook & YouTube (${affInfo.count} link Aff từ Google Sheet):\n${affInfo.text}`
+              `🛒 Bình luận Facebook & YouTube:\n${affInfo.text}`
           );
           return true;
         }
@@ -2004,7 +2057,6 @@ class AntigravityBotEngine {
           );
           try {
             const affComment = globalSocialPublisher.buildFiveAffLinksComment();
-            const driveLinks: string[] = [];
             const batch = await processFullVideoInChapters({
               sourceVideoPath: st.videoPath,
               orientation,
@@ -2017,8 +2069,6 @@ class AntigravityBotEngine {
               blurBackground: st.blurBackground,
               usePodcastBackground: isPodcastMode,
               onPartReady: async ({ part, ttsEngineUsed, voiceName }) => {
-                const up = await uploadVideoToGoogleDrive(part.filePath, 'Video_Da_Chinh_Sua', part.fileName).catch(() => ({ uploaded: false } as any));
-                if (up?.uploaded && up.fileUrl) driveLinks.push(`• Phần ${part.partIndex}/${part.totalParts}: ${up.fileUrl}`);
                 const cap = globalSocialPublisher.buildCaption(st.title, part.partIndex, part.totalParts, orientation === 'vertical' ? 'tiktok' : 'facebook');
                 await sendMediaFile(
                   'sendVideo',
@@ -2028,15 +2078,21 @@ class AntigravityBotEngine {
                 );
               },
             });
-            st.lastRenderedParts = batch.parts.map((p) => ({ partIndex: p.partIndex, totalParts: p.totalParts, filePath: p.filePath }));
+            st.lastRenderedParts = batch.parts.map((p) => ({ partIndex: p.partIndex, totalParts: p.totalParts, filePath: p.filePath, fileName: p.fileName }));
+            st.approved = false;
             cleanupOldPipelineMedia(45);
-            if (driveLinks.length > 0) {
-              await reply(`☁️ Đã lưu ${driveLinks.length} phần vào Google Drive (ChinaVideo/Video_Da_Chinh_Sua):\n${driveLinks.join('\n')}`);
-            }
-            await reply(`💬 Bình luận 5 link bán hàng cho Facebook / YouTube:\n\n${affComment.text}`);
-            await showVideoPipelineBoard(
-              st,
-              `🎉 ĐÃ XONG HẾT TOÀN BỘ VIDEO (**${batch.parts.length} phần**, giọng random: **${batch.voiceName}**)! Bấm **⏰ Hẹn giờ đăng mỗi 2 tiếng** để xếp lịch toàn bộ ${batch.parts.length} phần!`
+            await reply(
+              `🎬 **ĐÃ TÁCH & GỬI XONG TOÀN BỘ ${batch.parts.length} PHẦN** (giọng random: **${batch.voiceName}**)\n` +
+                `• Video: **${st.title}** (Phần 1 → Phần ${batch.parts.length})\n` +
+                `• Bình luận 5 link Aff dự kiến:\n${affComment.text}\n\n` +
+                `👉 Bạn xem lại các phần trên rồi bấm **✅ Duyệt** (tự up toàn bộ lên Drive ` +
+                `\`Video_Da_Chinh_Sua\` để hẹn giờ đăng) hoặc **❌ Từ chối** (xóa nháp & làm lại):`,
+              [
+                [
+                  { text: `✅ Duyệt & Up Drive (${batch.parts.length} phần)`, callback_data: 'ag:vp_approve' },
+                  { text: '❌ Từ chối & Làm lại', callback_data: 'ag:vp_reject' },
+                ],
+              ]
             );
           } catch (err: any) {
             await reply(`❌ Lỗi khi chạy quy trình: ${err?.message}`);
