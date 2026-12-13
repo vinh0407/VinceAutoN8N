@@ -92,7 +92,7 @@ export async function probeDurationSec(filePath: string): Promise<number> {
 async function downloadFileStream(url: string, outPath: string, headers: Record<string, string> = {}): Promise<void> {
   const res = await axios.get(url, {
     responseType: 'stream',
-    timeout: 90000,
+    timeout: 300000,
     maxRedirects: 8,
     headers: {
       'User-Agent':
@@ -159,49 +159,71 @@ async function tryYtDlpDownload(url: string, outPath: string): Promise<{ ok: boo
     fs.writeFileSync(cookiePath, Buffer.from(cookiesB64, 'base64'));
   }
 
-  // Try progressive 360p/480p MP4 first (lightweight for Render Free 512MB RAM), then best <=720p, then any best
-  const attempts: string[][] = [
-    [
-      '--no-playlist',
-      '--no-warnings',
-      '--no-check-certificates',
-      '--js-runtimes',
-      'node',
-      '--remote-components',
-      'ejs:github',
-      '--ffmpeg-location',
-      ffmpeg,
-      '-f',
-      '18/best[height<=480][ext=mp4]/bestvideo[height<=480]+bestaudio/best[height<=720]/best',
-      '--merge-output-format',
-      'mp4',
-    ],
-    [
-      '--no-playlist',
-      '--no-warnings',
-      '--no-check-certificates',
-      '--js-runtimes',
-      'node',
-      '--remote-components',
-      'ejs:github',
-      '--extractor-args',
-      'youtube:player_client=tv_simply,web_safari,mweb',
-      '--ffmpeg-location',
-      ffmpeg,
-      '-f',
-      'best[height<=720]/best',
-      '--merge-output-format',
-      'mp4',
-    ],
+  // Try cookie-less iOS client first (avoids datacenter cookie mismatch!), then cookie-based progressive/mweb
+  const attempts: Array<{ args: string[]; useCookies: boolean }> = [
+    {
+      useCookies: false,
+      args: [
+        '--no-playlist',
+        '--no-warnings',
+        '--no-check-certificates',
+        '--extractor-args',
+        'youtube:player_client=ios',
+        '--ffmpeg-location',
+        ffmpeg,
+        '-f',
+        'bestvideo[height<=480][ext=mp4]+bestaudio[ext=m4a]/best[height<=480][ext=mp4]/best[height<=720]/best',
+        '--merge-output-format',
+        'mp4',
+      ],
+    },
+    {
+      useCookies: true,
+      args: [
+        '--no-playlist',
+        '--no-warnings',
+        '--no-check-certificates',
+        '--js-runtimes',
+        'node',
+        '--remote-components',
+        'ejs:github',
+        '--ffmpeg-location',
+        ffmpeg,
+        '-f',
+        '18/best[height<=480][ext=mp4]/bestvideo[height<=480]+bestaudio/best[height<=720]/best',
+        '--merge-output-format',
+        'mp4',
+      ],
+    },
+    {
+      useCookies: true,
+      args: [
+        '--no-playlist',
+        '--no-warnings',
+        '--no-check-certificates',
+        '--js-runtimes',
+        'node',
+        '--remote-components',
+        'ejs:github',
+        '--extractor-args',
+        'youtube:player_client=tv_simply,web_safari,mweb',
+        '--ffmpeg-location',
+        ffmpeg,
+        '-f',
+        'best[height<=720]/best',
+        '--merge-output-format',
+        'mp4',
+      ],
+    },
   ];
 
   let lastErr = '';
-  for (const baseArgs of attempts) {
-    const args = [...baseArgs];
-    if (cookiePath) args.push('--cookies', cookiePath);
+  for (const attempt of attempts) {
+    const args = [...attempt.args];
+    if (attempt.useCookies && cookiePath) args.push('--cookies', cookiePath);
     args.push('-o', outPath, url);
     try {
-      await execFileAsync(bin, args, { timeout: 300000 });
+      await execFileAsync(bin, args, { timeout: 300000, maxBuffer: 20 * 1024 * 1024 });
       if (fs.existsSync(outPath) && fs.statSync(outPath).size > 10_000) {
         return { ok: true };
       }
@@ -445,6 +467,97 @@ async function downloadViaPhimaiUpco(url: string, outPath: string): Promise<{ ok
   }
 }
 
+/**
+ * Direct YouTube Innertube iOS Client downloader (pure Node.js + ffmpeg -c copy, zero cookies & zero JS runtime needed!)
+ */
+async function downloadViaYouTubeInnertubeIos(url: string, outPath: string): Promise<{ ok: boolean; title?: string; error?: string }> {
+  const m = url.match(/(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/shorts\/|youtube\.com\/live\/)([a-zA-Z0-9_-]{6,})/);
+  const videoId = m?.[1] || '';
+  if (!videoId) return { ok: false, error: 'Invalid YouTube video ID' };
+
+  const ua = 'com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)';
+  try {
+    const r = await axios.post(
+      'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
+      {
+        videoId,
+        context: {
+          client: {
+            clientName: 'IOS',
+            clientVersion: '20.10.4',
+            deviceMake: 'Apple',
+            deviceModel: 'iPhone16,2',
+            osName: 'iPhone',
+            osVersion: '18.3.2.22D82',
+            hl: 'en',
+            gl: 'US',
+          },
+        },
+        contentCheckOk: true,
+        racyCheckOk: true,
+      },
+      { headers: { 'User-Agent': ua, 'Content-Type': 'application/json' }, timeout: 15000 }
+    );
+    const status = String(r.data?.playabilityStatus?.status || '');
+    const title = String(r.data?.videoDetails?.title || 'Video YouTube').trim();
+    if (status !== 'OK') {
+      return { ok: false, title, error: `Innertube iOS status=${status}: ${r.data?.playabilityStatus?.reason || ''}` };
+    }
+
+    const formats: any[] = r.data?.streamingData?.formats || [];
+    const adaptive: any[] = r.data?.streamingData?.adaptiveFormats || [];
+
+    // 1. Progressive MP4 if available
+    const prog = formats.find((f) => f.url && String(f.mimeType || '').startsWith('video/mp4'));
+    if (prog?.url) {
+      await downloadFileStream(prog.url, outPath, { 'User-Agent': ua });
+      if (fs.existsSync(outPath) && fs.statSync(outPath).size > 10_000) {
+        return { ok: true, title };
+      }
+    }
+
+    // 2. Adaptive <=480p MP4 video + M4A audio -> mux with ffmpeg -c copy (instant, near-0 RAM!)
+    const vidStream =
+      adaptive
+        .filter((f) => f.url && String(f.mimeType || '').startsWith('video/mp4') && (f.height || 9999) <= 480)
+        .sort((a, b) => (b.height || 0) - (a.height || 0))[0] ||
+      adaptive.find((f) => f.url && String(f.mimeType || '').startsWith('video/mp4'));
+    const audStream =
+      adaptive.find((f) => f.url && String(f.mimeType || '').startsWith('audio/mp4')) ||
+      adaptive.find((f) => f.url && String(f.mimeType || '').startsWith('audio/'));
+
+    if (!vidStream?.url || !audStream?.url) {
+      return { ok: false, title, error: 'Innertube iOS không có luồng MP4/M4A trực tiếp' };
+    }
+
+    const tmpVid = `${outPath}.vid.mp4`;
+    const tmpAud = `${outPath}.aud.m4a`;
+    try {
+      await Promise.all([
+        downloadFileStream(vidStream.url, tmpVid, { 'User-Agent': ua }),
+        downloadFileStream(audStream.url, tmpAud, { 'User-Agent': ua }),
+      ]);
+      await execFileAsync(
+        getFfmpegBin(),
+        ['-y', '-loglevel', 'error', '-i', tmpVid, '-i', tmpAud, '-c', 'copy', '-movflags', '+faststart', outPath],
+        { timeout: 120000, maxBuffer: 20 * 1024 * 1024 }
+      );
+      if (fs.existsSync(outPath) && fs.statSync(outPath).size > 10_000) {
+        return { ok: true, title };
+      }
+      return { ok: false, title, error: 'FFmpeg mux iOS streams thất bại' };
+    } finally {
+      for (const f of [tmpVid, tmpAud]) {
+        if (fs.existsSync(f)) {
+          try { fs.unlinkSync(f); } catch { /* ignore */ }
+        }
+      }
+    }
+  } catch (err: any) {
+    return { ok: false, error: err?.response?.data?.error?.message || err?.message || 'Innertube iOS error' };
+  }
+}
+
 async function downloadViaYouTubeFallback(url: string, outPath: string): Promise<{ ok: boolean; title?: string }> {
   const m = url.match(/(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/shorts\/)([a-zA-Z0-9_-]{6,})/);
   const videoId = m?.[1] || '';
@@ -541,9 +654,18 @@ export async function downloadVideoNoWatermark(url: string): Promise<IDownloaded
     } catch {
       // ignore oEmbed failure
     }
-    const y = await tryYtDlpDownload(url, filePath);
-    ok = y.ok;
-    if (y.error) lastErr = y.error;
+    // Priority 1: Direct YouTube Innertube iOS API (works on Cloud without cookies or JS runtime!)
+    const iosRes = await downloadViaYouTubeInnertubeIos(url, filePath);
+    ok = iosRes.ok;
+    if (iosRes.title) title = iosRes.title;
+    if (iosRes.error) lastErr = iosRes.error;
+    // Priority 2: yt-dlp (cookie-less iOS -> cookie-based progressive/mweb)
+    if (!ok) {
+      const y = await tryYtDlpDownload(url, filePath);
+      ok = y.ok;
+      if (y.error) lastErr = y.error;
+    }
+    // Priority 3: Piped public instances
     if (!ok) {
       const r = await downloadViaYouTubeFallback(url, filePath);
       ok = r.ok;
