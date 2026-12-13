@@ -85,11 +85,80 @@ def probe_duration(p: Path) -> float:
     return int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
 
 
+def download_via_innertube_clients(url: str, out_mp4: Path) -> str | None:
+    m = re.search(r"(?:youtube\.com/watch\?v=|youtu\.be/|youtube\.com/shorts/|youtube\.com/live/)([a-zA-Z0-9_-]{6,})", url)
+    if not m:
+        return None
+    vid = m.group(1)
+    clients = [
+        (
+            "IOS",
+            "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+            {"client": {"clientName": "IOS", "clientVersion": "20.10.4", "deviceMake": "Apple", "deviceModel": "iPhone16,2", "osName": "iPhone", "osVersion": "18.3.2.22D82", "hl": "en", "gl": "US"}},
+        ),
+        (
+            "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
+            "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
+            {"client": {"clientName": "TVHTML5_SIMPLY_EMBEDDED_PLAYER", "clientVersion": "2.0", "hl": "en", "gl": "US"}, "thirdParty": {"embedUrl": "https://www.youtube.com/"}},
+        ),
+        (
+            "ANDROID_VR",
+            "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+            {"client": {"clientName": "ANDROID_VR", "clientVersion": "1.60.19", "deviceMake": "Oculus", "deviceModel": "Quest 3", "androidSdkVersion": 32, "osName": "Android", "osVersion": "12L", "hl": "en", "gl": "US"}},
+        ),
+    ]
+    for cname, ua, ctx in clients:
+        try:
+            payload = json.dumps({"videoId": vid, "context": ctx, "contentCheckOk": True, "racyCheckOk": True}).encode("utf-8")
+            req = urllib.request.Request(
+                "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+                data=payload,
+                method="POST",
+                headers={"User-Agent": ua, "Content-Type": "application/json"},
+            )
+            data = json.loads(urllib.request.urlopen(req, timeout=15).read().decode("utf-8"))
+            st = (data.get("playabilityStatus") or {}).get("status")
+            print(f"[Innertube {cname}] status={st} reason={(data.get('playabilityStatus') or {}).get('reason', '')}")
+            if st != "OK":
+                continue
+            title = str((data.get("videoDetails") or {}).get("title") or "Video YouTube")
+            sd = data.get("streamingData") or {}
+            prog = next((f for f in (sd.get("formats") or []) if f.get("url") and str(f.get("mimeType", "")).startswith("video/mp4")), None)
+            if prog:
+                r = urllib.request.Request(prog["url"], headers={"User-Agent": ua})
+                out_mp4.write_bytes(urllib.request.urlopen(r, timeout=180).read())
+                if out_mp4.exists() and out_mp4.stat().st_size > 10000:
+                    return title
+            adaptive = sd.get("adaptiveFormats") or []
+            v_cands = [f for f in adaptive if f.get("url") and str(f.get("mimeType", "")).startswith("video/mp4") and (f.get("height") or 9999) <= 480]
+            v_cands.sort(key=lambda x: x.get("height") or 0, reverse=True)
+            v = v_cands[0] if v_cands else next((f for f in adaptive if f.get("url") and str(f.get("mimeType", "")).startswith("video/mp4")), None)
+            a = next((f for f in adaptive if f.get("url") and str(f.get("mimeType", "")).startswith("audio/mp4")), None)
+            if v and a:
+                tmp_v, tmp_a = WORK / "it_v.mp4", WORK / "it_a.m4a"
+                for u, dst in [(v["url"], tmp_v), (a["url"], tmp_a)]:
+                    with urllib.request.urlopen(urllib.request.Request(u, headers={"User-Agent": ua}), timeout=180) as resp, open(dst, "wb") as fp:
+                        while chunk := resp.read(65536):
+                            fp.write(chunk)
+                subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(tmp_v), "-i", str(tmp_a), "-c", "copy", "-movflags", "+faststart", str(out_mp4)], check=True)
+                if out_mp4.exists() and out_mp4.stat().st_size > 10000:
+                    return title
+        except Exception as e:
+            print(f"[Innertube {cname}] err={e}")
+    return None
+
+
 def download_video(url: str, out_mp4: Path) -> str:
     cookie_file = None
     if YT_COOKIES_B64:
         cookie_file = WORK / "yt_cookies.txt"
         cookie_file.write_bytes(base64.b64decode(YT_COOKIES_B64))
+
+    # Try direct YouTube Innertube clients first (IOS / TV Embedded / Android VR)
+    if re.search(r"youtube\.com|youtu\.be", url, re.I):
+        it_title = download_via_innertube_clients(url, out_mp4)
+        if it_title:
+            return it_title
 
     # TikTok / Douyin via TikWM watermark-free first
     if re.search(r"tiktok\.com|douyin\.com", url, re.I):
