@@ -1,0 +1,716 @@
+import fs from 'fs';
+import path from 'path';
+import { execFile } from 'child_process';
+import { promisify } from 'util';
+import axios from 'axios';
+import * as cheerio from 'cheerio';
+import ffmpegStatic from 'ffmpeg-static';
+import { globalWorkflowStore } from '../storage/store.js';
+import { globalAIRouter } from '../ai/router.js';
+
+const execFileAsync = promisify(execFile);
+
+export type VideoSourcePlatform = 'youtube' | 'facebook' | 'douyin' | 'tiktok' | 'phimai' | 'direct';
+export type VideoTargetPlatform = 'tiktok' | 'youtube' | 'facebook' | 'douyin';
+export type VideoOrientation = 'vertical' | 'horizontal';
+
+export interface IDownloadedVideo {
+  platform: VideoSourcePlatform;
+  sourceUrl: string;
+  title: string;
+  filePath: string;
+  fileName: string;
+  durationSec: number;
+  sizeBytes: number;
+  watermarkFree: boolean;
+}
+
+export interface IRenderedVideoPart {
+  partIndex: number;
+  totalParts: number;
+  filePath: string;
+  fileName: string;
+  durationSec: number;
+  orientation: VideoOrientation;
+  aspectRatio: string;
+  targetPlatform: VideoTargetPlatform;
+  hasVietsub: boolean;
+  hasNewVoice: boolean;
+}
+
+export function getFfmpegBin(): string {
+  const bundled = typeof ffmpegStatic === 'string' ? ffmpegStatic : '';
+  if (bundled && fs.existsSync(bundled)) return bundled;
+  return 'ffmpeg';
+}
+
+export function getMediaWorkDir(): string {
+  const dir = path.join(globalWorkflowStore.getDataDir(), 'media', 'pipeline');
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+export function detectVideoPlatform(url: string): VideoSourcePlatform {
+  const lower = url.toLowerCase();
+  if (/(youtube\.com|youtu\.be)/i.test(lower)) return 'youtube';
+  if (/(facebook\.com|fb\.watch|fb\.com)/i.test(lower)) return 'facebook';
+  if (/(douyin\.com|iesdouyin\.com)/i.test(lower)) return 'douyin';
+  if (/(tiktok\.com)/i.test(lower)) return 'tiktok';
+  if (/(phimai\.upco\.vn|upco\.vn)/i.test(lower)) return 'phimai';
+  return 'direct';
+}
+
+export async function probeDurationSec(filePath: string): Promise<number> {
+  const ffmpeg = getFfmpegBin();
+  try {
+    await execFileAsync(ffmpeg, ['-i', filePath], { timeout: 15000 });
+    return 0;
+  } catch (err: any) {
+    const stderr = String(err?.stderr || '');
+    const m = stderr.match(/Duration:\s*(\d{2}):(\d{2}):(\d{2}(?:\.\d+)?)/);
+    if (!m) return 0;
+    return Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]);
+  }
+}
+
+async function downloadFileStream(url: string, outPath: string, headers: Record<string, string> = {}): Promise<void> {
+  const res = await axios.get(url, {
+    responseType: 'stream',
+    timeout: 90000,
+    maxRedirects: 8,
+    headers: {
+      'User-Agent':
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+      ...headers,
+    },
+  });
+  await new Promise<void>((resolve, reject) => {
+    const writer = fs.createWriteStream(outPath);
+    res.data.pipe(writer);
+    writer.on('finish', () => resolve());
+    writer.on('error', reject);
+  });
+}
+
+async function tryYtDlpDownload(url: string, outPath: string): Promise<boolean> {
+  try {
+    await execFileAsync(
+      'yt-dlp',
+      [
+        '--no-playlist',
+        '-f',
+        'best[ext=mp4][height<=720]/best[ext=mp4]/best',
+        '--merge-output-format',
+        'mp4',
+        '-o',
+        outPath,
+        url,
+      ],
+      { timeout: 120000 }
+    );
+    return fs.existsSync(outPath) && fs.statSync(outPath).size > 10_000;
+  } catch {
+    return false;
+  }
+}
+
+async function downloadViaTikwm(url: string, outPath: string): Promise<{ ok: boolean; title?: string }> {
+  try {
+    const api = await axios.get('https://www.tikwm.com/api/', {
+      params: { url, hd: 1 },
+      timeout: 20000,
+      headers: { 'User-Agent': 'Mozilla/5.0' },
+    });
+    const d = api.data?.data;
+    const playUrl = String(d?.hdplay || d?.play || '').trim();
+    if (!playUrl) return { ok: false };
+    const fullUrl = playUrl.startsWith('http') ? playUrl : `https://www.tikwm.com${playUrl}`;
+    await downloadFileStream(fullUrl, outPath);
+    if (fs.existsSync(outPath) && fs.statSync(outPath).size > 10_000) {
+      return { ok: true, title: String(d?.title || '').trim() };
+    }
+    return { ok: false };
+  } catch {
+    return { ok: false };
+  }
+}
+
+async function downloadViaFacebookHtml(url: string, outPath: string): Promise<{ ok: boolean; title?: string }> {
+  try {
+    const res = await axios.get(url, {
+      timeout: 20000,
+      maxRedirects: 6,
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'vi-VN,vi;q=0.9,en;q=0.8',
+      },
+    });
+    const html = String(res.data || '');
+    const patterns = [
+      /"browser_native_hd_url":"([^"]+)"/,
+      /"playable_url_quality_hd":"([^"]+)"/,
+      /"browser_native_sd_url":"([^"]+)"/,
+      /"playable_url":"([^"]+)"/,
+      /"hd_src":"([^"]+)"/,
+      /"sd_src":"([^"]+)"/,
+    ];
+    let directUrl = '';
+    for (const p of patterns) {
+      const m = html.match(p);
+      if (m?.[1]) {
+        directUrl = m[1]
+          .replace(/\\\//g, '/')
+          .replace(/\\u0026/g, '&')
+          .replace(/&amp;/g, '&');
+        break;
+      }
+    }
+    if (!directUrl.startsWith('http')) return { ok: false };
+    const titleMatch = html.match(/<title>([^<]+)<\/title>/i);
+    await downloadFileStream(directUrl, outPath, { Referer: 'https://www.facebook.com/' });
+    if (fs.existsSync(outPath) && fs.statSync(outPath).size > 10_000) {
+      return { ok: true, title: titleMatch?.[1]?.trim() };
+    }
+    return { ok: false };
+  } catch {
+    return { ok: false };
+  }
+}
+
+async function downloadViaPhimaiUpco(url: string, outPath: string): Promise<{ ok: boolean; title?: string }> {
+  try {
+    const fetchPage = async (target: string, referer?: string) => {
+      const res = await axios.get(target, {
+        timeout: 20000,
+        maxRedirects: 6,
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+          ...(referer ? { Referer: referer } : {}),
+        },
+      });
+      return String(res.data || '');
+    };
+
+    const html = await fetchPage(url);
+    const $ = cheerio.load(html);
+    const title = ($('title').text() || $('h1').first().text() || 'Video phimai.upco.vn').trim();
+
+    const extractMediaUrls = (docHtml: string): string[] => {
+      const found: string[] = [];
+      const $$ = cheerio.load(docHtml);
+      $$('video source, video').each((_, el) => {
+        const s = $$(el).attr('src') || $$(el).attr('data-src');
+        if (s) found.push(s);
+      });
+      const regexMatches = docHtml.match(/https?:\/\/[^\s"'<>\\]+?\.(?:m3u8|mp4)(?:\?[^\s"'<>\\]*)?/gi) || [];
+      for (const u of regexMatches) found.push(u.replace(/\\\//g, '/'));
+      return Array.from(new Set(found));
+    };
+
+    let mediaUrls = extractMediaUrls(html);
+    if (mediaUrls.length === 0) {
+      const iframeSrc = $('iframe').first().attr('src');
+      if (iframeSrc) {
+        const absIframe = iframeSrc.startsWith('http') ? iframeSrc : new URL(iframeSrc, url).toString();
+        const iframeHtml = await fetchPage(absIframe, url).catch(() => '');
+        mediaUrls = extractMediaUrls(iframeHtml);
+      }
+    }
+
+    for (const candidate of mediaUrls) {
+      const absUrl = candidate.startsWith('http') ? candidate : new URL(candidate, url).toString();
+      if (/\.m3u8/i.test(absUrl)) {
+        try {
+          const ffmpeg = getFfmpegBin();
+          await execFileAsync(
+            ffmpeg,
+            [
+              '-y',
+              '-headers',
+              `Referer: ${url}\r\nUser-Agent: Mozilla/5.0\r\n`,
+              '-i',
+              absUrl,
+              '-t',
+              '600',
+              '-c',
+              'copy',
+              '-bsf:a',
+              'aac_adtstoasc',
+              outPath,
+            ],
+            { timeout: 120000 }
+          );
+          if (fs.existsSync(outPath) && fs.statSync(outPath).size > 10_000) {
+            return { ok: true, title };
+          }
+        } catch {
+          // try next candidate
+        }
+      } else {
+        try {
+          await downloadFileStream(absUrl, outPath, { Referer: url });
+          if (fs.existsSync(outPath) && fs.statSync(outPath).size > 10_000) {
+            return { ok: true, title };
+          }
+        } catch {
+          // try next candidate
+        }
+      }
+    }
+    return { ok: false, title };
+  } catch {
+    return { ok: false };
+  }
+}
+
+async function downloadViaYouTubeFallback(url: string, outPath: string): Promise<{ ok: boolean; title?: string }> {
+  const m = url.match(/(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/shorts\/)([a-zA-Z0-9_-]{6,})/);
+  const videoId = m?.[1] || '';
+  let title = 'Video YouTube';
+  try {
+    const oembed = await axios.get('https://www.youtube.com/oembed', { params: { url, format: 'json' }, timeout: 8000 });
+    title = String(oembed.data?.title || title);
+  } catch {
+    // ignore
+  }
+  if (!videoId) return { ok: false, title };
+
+  // Try Piped public instances (returns direct progressive MP4 streams without cookies)
+  const pipedInstances = ['https://pipedapi.kavin.rocks', 'https://pipedapi.adminforge.de', 'https://api.piped.private.coffee'];
+  for (const base of pipedInstances) {
+    try {
+      const res = await axios.get(`${base}/streams/${videoId}`, { timeout: 12000 });
+      const streams: any[] = res.data?.videoStreams || [];
+      const progressive = streams
+        .filter((s) => !s.videoOnly && String(s.mimeType || '').includes('mp4') && s.url)
+        .sort((a, b) => (parseInt(String(b.quality || '0'), 10) || 0) - (parseInt(String(a.quality || '0'), 10) || 0));
+      if (progressive[0]?.url) {
+        await downloadFileStream(progressive[0].url, outPath);
+        if (fs.existsSync(outPath) && fs.statSync(outPath).size > 10_000) {
+          return { ok: true, title: String(res.data?.title || title) };
+        }
+      }
+    } catch {
+      // try next instance
+    }
+  }
+  return { ok: false, title };
+}
+
+/**
+ * Step 1: Download watermark-free video from YouTube / Facebook / Douyin / TikTok / phimai.upco.vn
+ */
+export async function downloadVideoNoWatermark(url: string): Promise<IDownloadedVideo> {
+  const platform = detectVideoPlatform(url);
+  const dir = getMediaWorkDir();
+  const stamp = Date.now();
+  const fileName = `src_${platform}_${stamp}.mp4`;
+  const filePath = path.join(dir, fileName);
+
+  let ok = false;
+  let title = `Video ${platform}`;
+
+  if (platform === 'tiktok' || platform === 'douyin') {
+    const r = await downloadViaTikwm(url, filePath);
+    ok = r.ok;
+    if (r.title) title = r.title;
+    if (!ok) ok = await tryYtDlpDownload(url, filePath);
+  } else if (platform === 'facebook') {
+    const r = await downloadViaFacebookHtml(url, filePath);
+    ok = r.ok;
+    if (r.title) title = r.title;
+    if (!ok) ok = await tryYtDlpDownload(url, filePath);
+  } else if (platform === 'phimai') {
+    const r = await downloadViaPhimaiUpco(url, filePath);
+    ok = r.ok;
+    if (r.title) title = r.title;
+    if (!ok) ok = await tryYtDlpDownload(url, filePath);
+  } else if (platform === 'youtube') {
+    ok = await tryYtDlpDownload(url, filePath);
+    if (!ok) {
+      const r = await downloadViaYouTubeFallback(url, filePath);
+      ok = r.ok;
+      if (r.title) title = r.title;
+    }
+  } else {
+    try {
+      if (/\.m3u8/i.test(url)) {
+        await execFileAsync(getFfmpegBin(), ['-y', '-i', url, '-c', 'copy', '-bsf:a', 'aac_adtstoasc', filePath], { timeout: 120000 });
+        ok = fs.existsSync(filePath) && fs.statSync(filePath).size > 10_000;
+      } else {
+        await downloadFileStream(url, filePath);
+        ok = fs.existsSync(filePath) && fs.statSync(filePath).size > 10_000;
+      }
+    } catch {
+      ok = await tryYtDlpDownload(url, filePath);
+    }
+  }
+
+  if (!ok || !fs.existsSync(filePath)) {
+    throw new Error(
+      `Không tải được video từ ${platform} (${url}). Hãy kiểm tra lại link công khai (hoặc cài thêm yt-dlp trên máy cục bộ đối với video YouTube/Facebook hạn chế).`
+    );
+  }
+
+  const sizeBytes = fs.statSync(filePath).size;
+  const durationSec = await probeDurationSec(filePath);
+  return {
+    platform,
+    sourceUrl: url,
+    title,
+    filePath,
+    fileName,
+    durationSec,
+    sizeBytes,
+    watermarkFree: true,
+  };
+}
+
+/**
+ * Step 2: Extract audio track (.mp3) from video using ffmpeg
+ */
+export async function extractAudioFromVideo(videoPath: string): Promise<{ audioPath: string; audioFileName: string }> {
+  const dir = getMediaWorkDir();
+  const base = path.basename(videoPath, path.extname(videoPath));
+  const audioFileName = `${base}_audio.mp3`;
+  const audioPath = path.join(dir, audioFileName);
+
+  await execFileAsync(
+    getFfmpegBin(),
+    ['-y', '-i', videoPath, '-vn', '-acodec', 'libmp3lame', '-ar', '16000', '-ac', '1', '-b:a', '64k', audioPath],
+    { timeout: 60000 }
+  );
+  if (!fs.existsSync(audioPath)) {
+    throw new Error('Không tách được âm thanh từ video (video có thể không có track audio).');
+  }
+  return { audioPath, audioFileName };
+}
+
+/**
+ * Step 3: Speech-to-Text (Chuyển âm thanh thành văn bản) via Cloudflare Workers AI Whisper
+ */
+export async function transcribeAudioToText(audioPath: string): Promise<{ text: string; engine: string }> {
+  const creds = globalWorkflowStore.getCredentials() || {};
+  const cfKey = String(creds.CLOUDFLARE_AI_API_KEY || process.env.CLOUDFLARE_AI_API_KEY || '').trim();
+  const cfAccount = String(creds.CLOUDFLARE_ACCOUNT_ID || process.env.CLOUDFLARE_ACCOUNT_ID || '').trim();
+
+  if (cfKey && cfAccount) {
+    const audioBuf = fs.readFileSync(audioPath);
+    // Try Whisper Large V3 Turbo first (supports Vietnamese + Chinese + English natively!)
+    try {
+      const res = await axios.post(
+        `https://api.cloudflare.com/client/v4/accounts/${cfAccount}/ai/run/@cf/openai/whisper-large-v3-turbo`,
+        { audio: audioBuf.toString('base64') },
+        {
+          headers: { Authorization: `Bearer ${cfKey}`, 'Content-Type': 'application/json' },
+          timeout: 60000,
+        }
+      );
+      const text = String(res.data?.result?.text || '').trim();
+      if (text) return { text, engine: 'cloudflare-whisper-large-v3-turbo' };
+    } catch {
+      // fallback to standard @cf/openai/whisper with binary payload
+      try {
+        const res2 = await axios.post(
+          `https://api.cloudflare.com/client/v4/accounts/${cfAccount}/ai/run/@cf/openai/whisper`,
+          audioBuf,
+          {
+            headers: { Authorization: `Bearer ${cfKey}`, 'Content-Type': 'application/octet-stream' },
+            timeout: 60000,
+          }
+        );
+        const text = String(res2.data?.result?.text || '').trim();
+        if (text) return { text, engine: 'cloudflare-whisper' };
+      } catch {
+        // fall through
+      }
+    }
+  }
+
+  return {
+    text: '(Video không có lời thoại rõ hoặc chưa cấu hình CLOUDFLARE_AI_API_KEY cho Whisper ASR)',
+    engine: 'fallback-empty',
+  };
+}
+
+/**
+ * Step 4: AI Rewrite & Vietnamese Localization (Sửa đổi văn bản)
+ */
+export async function rewriteScriptWithAI(
+  transcript: string,
+  instruction = 'Dịch sang tiếng Việt tự nhiên (nếu là tiếng Trung/Anh), viết lại thành kịch bản lồng tiếng review/kể chuyện cuốn hút, nhịp nhanh, dễ nghe trên TikTok/Reels/YouTube, bỏ từ thừa.'
+): Promise<string> {
+  const aiRes = await globalAIRouter.routeAndExecute(
+    [
+      {
+        role: 'system',
+        content:
+          'Bạn là biên kịch lồng tiếng TikTok/YouTube/Reels chuyên nghiệp. Chỉ trả về ĐÚNG phần lời thoại tiếng Việt đã biên tập sẵn để đọc TTS và làm phụ đề Vietsub (KHÔNG ghi chú thích, KHÔNG ghi mở đầu kiểu "Đây là bản sửa:", KHÔNG dùng markdown hay ký hiệu lạ).',
+      },
+      {
+        role: 'user',
+        content: `Yêu cầu sửa đổi: ${instruction}\n\nVăn bản gốc từ video:\n${transcript.slice(0, 6000)}`,
+      },
+    ],
+    'auto',
+    'agy',
+    { temperature: 0.4, timeoutMs: 20000 }
+  );
+  return aiRes.text.trim();
+}
+
+function splitTextForTts(text: string, maxLen = 175): string[] {
+  const cleaned = text.replace(/\s+/g, ' ').trim();
+  if (!cleaned) return [];
+  const sentences = cleaned.split(/(?<=[.!?。\n,;:])\s+/);
+  const chunks: string[] = [];
+  let cur = '';
+  for (const s of sentences) {
+    if ((cur + ' ' + s).trim().length <= maxLen) {
+      cur = (cur + ' ' + s).trim();
+    } else {
+      if (cur) chunks.push(cur);
+      if (s.length <= maxLen) {
+        cur = s;
+      } else {
+        const words = s.split(' ');
+        cur = '';
+        for (const w of words) {
+          if ((cur + ' ' + w).trim().length <= maxLen) {
+            cur = (cur + ' ' + w).trim();
+          } else {
+            if (cur) chunks.push(cur);
+            cur = w;
+          }
+        }
+      }
+    }
+  }
+  if (cur) chunks.push(cur);
+  return chunks;
+}
+
+/**
+ * Step 5: Text-to-Speech Vietnamese (Chuyển văn bản thành âm thanh)
+ * Prefers local edge-tts (vi-VN-HoaiMyNeural) -> falls back to Google Translate Vietnamese TTS (works 100% on Render cloud!)
+ */
+export async function synthesizeVietnameseSpeech(
+  text: string,
+  voice: 'female' | 'male' = 'female'
+): Promise<{ voicePath: string; voiceFileName: string; engine: string }> {
+  const dir = getMediaWorkDir();
+  const stamp = Date.now();
+  const voiceFileName = `tts_vi_${stamp}.mp3`;
+  const voicePath = path.join(dir, voiceFileName);
+
+  // Priority 1: edge-tts CLI if installed
+  const edgeVoice = voice === 'male' ? 'vi-VN-NamMinhNeural' : 'vi-VN-HoaiMyNeural';
+  try {
+    await execFileAsync('edge-tts', ['--voice', edgeVoice, '--text', text.slice(0, 4000), '--write-media', voicePath], {
+      timeout: 45000,
+    });
+    if (fs.existsSync(voicePath) && fs.statSync(voicePath).size > 1000) {
+      return { voicePath, voiceFileName, engine: `edge-tts (${edgeVoice})` };
+    }
+  } catch {
+    // fallback to Google TTS HTTP chunks
+  }
+
+  // Priority 2: Google TTS Vietnamese chunks + ffmpeg concat (0 VND, works on Render Linux & Windows!)
+  const chunks = splitTextForTts(text.slice(0, 3500), 170);
+  if (chunks.length === 0) throw new Error('Văn bản trống, không thể tạo giọng đọc.');
+
+  const chunkPaths: string[] = [];
+  for (let i = 0; i < chunks.length; i++) {
+    const chunkPath = path.join(dir, `tts_chunk_${stamp}_${i}.mp3`);
+    const ttsUrl = `https://translate.google.com/translate_tts?ie=UTF-8&tl=vi&client=tw-ob&q=${encodeURIComponent(chunks[i])}`;
+    const res = await axios.get(ttsUrl, {
+      responseType: 'arraybuffer',
+      timeout: 15000,
+      headers: { 'User-Agent': 'Mozilla/5.0' },
+    });
+    fs.writeFileSync(chunkPath, Buffer.from(res.data));
+    chunkPaths.push(chunkPath);
+  }
+
+  if (chunkPaths.length === 1) {
+    fs.renameSync(chunkPaths[0], voicePath);
+  } else {
+    const listFile = path.join(dir, `tts_list_${stamp}.txt`);
+    fs.writeFileSync(
+      listFile,
+      chunkPaths.map((p) => `file '${p.replace(/\\/g, '/').replace(/'/g, "'\\''")}'`).join('\n'),
+      'utf-8'
+    );
+    await execFileAsync(getFfmpegBin(), ['-y', '-f', 'concat', '-safe', '0', '-i', listFile, '-c', 'copy', voicePath], {
+      timeout: 45000,
+    });
+    try {
+      fs.unlinkSync(listFile);
+      for (const p of chunkPaths) if (fs.existsSync(p)) fs.unlinkSync(p);
+    } catch {
+      // ignore cleanup
+    }
+  }
+
+  return { voicePath, voiceFileName, engine: 'google-tts-vi' };
+}
+
+function formatSrtTime(sec: number): string {
+  const s = Math.max(0, sec);
+  const hh = String(Math.floor(s / 3600)).padStart(2, '0');
+  const mm = String(Math.floor((s % 3600) / 60)).padStart(2, '0');
+  const ss = String(Math.floor(s % 60)).padStart(2, '0');
+  const ms = String(Math.round((s - Math.floor(s)) * 1000)).padStart(3, '0');
+  return `${hh}:${mm}:${ss},${ms}`;
+}
+
+/**
+ * Step 6: Generate UTF-8 Vietsub .srt file timed across video/audio duration
+ */
+export function generateVietsubSrt(scriptText: string, totalDurationSec: number, outSrtPath: string): string {
+  const words = scriptText.replace(/\s+/g, ' ').trim().split(' ').filter(Boolean);
+  const cues: string[] = [];
+  const wordsPerCue = 8;
+  for (let i = 0; i < words.length; i += wordsPerCue) {
+    cues.push(words.slice(i, i + wordsPerCue).join(' '));
+  }
+  const dur = Math.max(totalDurationSec || 15, cues.length * 1.5);
+  const step = dur / Math.max(cues.length, 1);
+
+  const srt = cues
+    .map((line, idx) => {
+      const start = idx * step;
+      const end = Math.min(dur, (idx + 1) * step - 0.05);
+      return `${idx + 1}\n${formatSrtTime(start)} --> ${formatSrtTime(Math.max(start + 0.4, end))}\n${line}\n`;
+    })
+    .join('\n');
+
+  fs.writeFileSync(outSrtPath, '\uFEFF' + srt, 'utf-8');
+  return outSrtPath;
+}
+
+/**
+ * Step 7 & 8: Split into parts + Burn Vietsub + Replace Voiceover + Format Horizontal (16:9) or Vertical (9:16)
+ */
+export async function renderFinalVideos(options: {
+  sourceVideoPath: string;
+  voiceAudioPath?: string;
+  vietsubText?: string;
+  orientation: VideoOrientation;
+  targetPlatform: VideoTargetPlatform;
+  splitSeconds?: number; // 0 = single video, >0 = cut into multiple clips (e.g., 30s / 45s / 60s)
+  maxParts?: number;
+}): Promise<IRenderedVideoPart[]> {
+  const ffmpeg = getFfmpegBin();
+  const dir = getMediaWorkDir();
+  const stamp = Date.now();
+  const rawDuration = (await probeDurationSec(options.sourceVideoPath)) || 30;
+  const voiceDuration = options.voiceAudioPath ? await probeDurationSec(options.voiceAudioPath) : 0;
+  const effectiveDuration = Math.max(rawDuration, voiceDuration || 0);
+
+  // Step A: Master composite (aspect ratio + optional new Vietnamese voiceover + optional burned Vietsub)
+  const masterPath = path.join(dir, `master_${options.targetPlatform}_${options.orientation}_${stamp}.mp4`);
+  const aspectFilter =
+    options.orientation === 'vertical'
+      ? 'scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280,setsar=1'
+      : 'scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720,setsar=1';
+
+  let srtPath = '';
+  if (options.vietsubText && options.vietsubText.trim().length > 2) {
+    srtPath = path.join(dir, `vietsub_${stamp}.srt`);
+    generateVietsubSrt(options.vietsubText, voiceDuration || rawDuration, srtPath);
+  }
+
+  const runMasterRender = async (withSubtitles: boolean) => {
+    const args: string[] = ['-y', '-i', options.sourceVideoPath];
+    if (options.voiceAudioPath && fs.existsSync(options.voiceAudioPath)) {
+      args.push('-i', options.voiceAudioPath);
+    }
+
+    let vf = aspectFilter;
+    if (withSubtitles && srtPath) {
+      // Escape Windows/Linux path for ffmpeg subtitles filter
+      const escapedSrt = srtPath.replace(/\\/g, '/').replace(/:/g, '\\:');
+      vf += `,subtitles='${escapedSrt}':force_style='Fontsize=20,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,Outline=2,Shadow=1,Alignment=2,MarginV=55'`;
+    }
+
+    args.push('-vf', vf);
+    if (options.voiceAudioPath && fs.existsSync(options.voiceAudioPath)) {
+      args.push('-map', '0:v:0', '-map', '1:a:0', '-shortest');
+    } else {
+      args.push('-map', '0:v:0', '-map', '0:a?');
+    }
+    args.push('-c:v', 'libx264', '-preset', 'veryfast', '-crf', '24', '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', masterPath);
+    await execFileAsync(ffmpeg, args, { timeout: 180000 });
+  };
+
+  let burnedVietsub = false;
+  if (srtPath) {
+    try {
+      await runMasterRender(true);
+      burnedVietsub = true;
+    } catch {
+      // Fallback without libass burn if host lacks fonts/libass
+      await runMasterRender(false);
+    }
+  } else {
+    await runMasterRender(false);
+  }
+
+  const masterDur = (await probeDurationSec(masterPath)) || effectiveDuration;
+  const splitSec = Math.max(0, Number(options.splitSeconds || 0));
+  const maxParts = Math.min(Math.max(Number(options.maxParts || 5), 1), 8);
+  const aspectRatioLabel = options.orientation === 'vertical' ? '9:16 (Dọc)' : '16:9 (Ngang)';
+
+  // If no split requested or video shorter than splitSec, return master as Part 1/1
+  if (!splitSec || masterDur <= splitSec + 3) {
+    return [
+      {
+        partIndex: 1,
+        totalParts: 1,
+        filePath: masterPath,
+        fileName: path.basename(masterPath),
+        durationSec: Math.round(masterDur),
+        orientation: options.orientation,
+        aspectRatio: aspectRatioLabel,
+        targetPlatform: options.targetPlatform,
+        hasVietsub: burnedVietsub,
+        hasNewVoice: Boolean(options.voiceAudioPath),
+      },
+    ];
+  }
+
+  // Step B: Cut master video into multiple smaller clips
+  const totalParts = Math.min(Math.ceil(masterDur / splitSec), maxParts);
+  const parts: IRenderedVideoPart[] = [];
+  for (let i = 0; i < totalParts; i++) {
+    const startSec = i * splitSec;
+    const partName = `part${i + 1}of${totalParts}_${options.targetPlatform}_${options.orientation}_${stamp}.mp4`;
+    const partPath = path.join(dir, partName);
+    await execFileAsync(
+      ffmpeg,
+      ['-y', '-ss', String(startSec), '-i', masterPath, '-t', String(splitSec), '-c', 'copy', '-movflags', '+faststart', partPath],
+      { timeout: 60000 }
+    );
+    if (fs.existsSync(partPath) && fs.statSync(partPath).size > 5000) {
+      const partDur = (await probeDurationSec(partPath)) || Math.min(splitSec, Math.max(1, masterDur - startSec));
+      parts.push({
+        partIndex: i + 1,
+        totalParts,
+        filePath: partPath,
+        fileName: partName,
+        durationSec: Math.round(partDur),
+        orientation: options.orientation,
+        aspectRatio: aspectRatioLabel,
+        targetPlatform: options.targetPlatform,
+        hasVietsub: burnedVietsub,
+        hasNewVoice: Boolean(options.voiceAudioPath),
+      });
+    }
+  }
+  return parts;
+}

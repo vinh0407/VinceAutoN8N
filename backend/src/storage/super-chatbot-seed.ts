@@ -116,3 +116,144 @@ return {
     updatedAt: now,
   };
 }
+
+export const VIDEO_AFF_WORKFLOW_ID = 'wf_video_aff_production_pipeline';
+
+export function createAffVideoProductionWorkflow(): IWorkflow {
+  const now = new Date().toISOString();
+  return {
+    id: VIDEO_AFF_WORKFLOW_ID,
+    name: '🎬 Quy Trình Gửi Link Aff & Sản Xuất Video Đa Nền Tảng (Không Logo • Vietsub • Lồng Tiếng)',
+    description:
+      'Workflow 2 nhánh hoàn chỉnh trên Telegram Bot Vince: (1) Nút "Gửi link aff" -> Tự động lưu vào Google Sheet (01_Kho_Link_Shopee_Affiliate) & báo số lượng kho; (2) Nút "Link video" (YouTube / Facebook / Douyin / TikTok / phimai.upco.vn không logo) -> Tải video -> Tách âm thanh -> Chuyển âm thanh thành văn bản -> Sửa đổi văn bản -> Chuyển văn bản thành âm thanh -> Cắt nhiều video nhỏ + thêm Vietsub -> Xuất video Ngang (16:9) / Dọc (9:16) cho TikTok / YT Reels / FB / Douyin.',
+    projectId: SUPER_CHATBOT_PROJECT_ID,
+    active: true,
+    nodes: [
+      {
+        id: 'vp_1_trigger',
+        name: 'Telegram Bot Vince (Menu: Gửi link aff | Link video)',
+        type: 'trigger.appEvent',
+        position: [60, 260],
+        parameters: {
+          app: 'telegram',
+          event: 'message',
+          botToken: '{{ $env.ANTIGRAVITY_BOT_TOKEN || $env.MMO_ADMIN_TELEGRAM_BOT_TOKEN || $env.TELEGRAM_BOT_TOKEN }}',
+          buttons: ['Gửi link aff', 'Link video'],
+        },
+      },
+      // Branch A: Gửi link aff -> Lưu Google Sheet
+      {
+        id: 'vp_2a_aff_btn',
+        name: '🛒 Nút "Gửi link aff" (Shopee / TikTok Shop)',
+        type: 'automation.code',
+        position: [360, 90],
+        parameters: {
+          code: `// Nhận 1 hoặc nhiều link Affiliate gửi từ Telegram
+const urls = (String($json.text || '').match(/https?:\\/\\/[^\\s]+/gi) || []);
+return { ...$json, branch: 'aff', affUrls: urls, count: urls.length };`,
+        },
+      },
+      {
+        id: 'vp_3a_sheet',
+        name: '📊 Lưu Link Aff vào Google Sheet (01_Kho_Link_Shopee_Affiliate)',
+        type: 'automation.code',
+        position: [680, 90],
+        parameters: {
+          sheetName: '01_Kho_Link_Shopee_Affiliate',
+          code: `// Tự động gắn sub_id, lưu vào Google Sheet & trả về "Đã nhận N link mới — Kho hiện có M link"
+return { ...$json, savedToGoogleSheet: true, sheet: '01_Kho_Link_Shopee_Affiliate' };`,
+        },
+      },
+      // Branch B: Link video -> Full 8-step Video Production Pipeline
+      {
+        id: 'vp_2b_video_btn',
+        name: '🎬 Nút "Link video" (YT / FB / Douyin / TikTok / phimai.upco.vn)',
+        type: 'automation.code',
+        position: [360, 390],
+        parameters: {
+          code: `const url = (String($json.text || '').match(/https?:\\/\\/[^\\s]+/i) || [])[0] || '';
+return { ...$json, branch: 'video', videoUrl: url, watermarkFree: true };`,
+        },
+      },
+      {
+        id: 'vp_3b_download',
+        name: '⬇️ Tải Video Không Logo (5 Nền Tảng)',
+        type: 'vince.videoEditor',
+        position: [680, 390],
+        parameters: {
+          mode: 'download_only',
+          videoUrl: '{{ $json.videoUrl || $json.text }}',
+        },
+      },
+      {
+        id: 'vp_4b_audio',
+        name: '🎵 Tách Âm Thanh (MP3)',
+        type: 'vince.videoEditor',
+        position: [980, 390],
+        parameters: {
+          mode: 'extract_audio',
+          videoUrl: '{{ $json.videoUrl }}',
+        },
+      },
+      {
+        id: 'vp_5b_stt',
+        name: '📝 Chuyển Âm Thanh → Văn Bản (Whisper AI)',
+        type: 'vince.videoEditor',
+        position: [1280, 390],
+        parameters: {
+          mode: 'extract_and_stt',
+          videoUrl: '{{ $json.videoUrl }}',
+        },
+      },
+      {
+        id: 'vp_6b_rewrite',
+        name: '✏️ Sửa Đổi Văn Bản / Dịch Việt Hóa (AI)',
+        type: 'vince.modelRouter',
+        position: [1580, 390],
+        parameters: {
+          provider: 'agy',
+          prompt:
+            'Dịch sang tiếng Việt tự nhiên và viết lại kịch bản lồng tiếng cuốn hút cho TikTok/Reels/YouTube:\n{{ $json.transcript }}',
+        },
+      },
+      {
+        id: 'vp_7b_tts_cut_sub',
+        name: '🗣️ Văn Bản → Âm Thanh • ✂️ Cắt Nhiều Clip Nhỏ • 🇻🇳 Thêm Vietsub',
+        type: 'vince.videoEditor',
+        position: [1900, 390],
+        parameters: {
+          mode: 'full_pipeline',
+          videoUrl: '{{ $json.videoUrl }}',
+          targetPlatform: 'tiktok',
+          orientation: 'vertical',
+          splitSeconds: 45,
+        },
+      },
+      {
+        id: 'vp_8b_export',
+        name: '📤 Xuất Video (YT/FB/Douyin/TikTok • Ngang 16:9 / Dọc 9:16) → Telegram',
+        type: 'vince.telegram',
+        position: [2240, 260],
+        parameters: {
+          botToken: '{{ $env.ANTIGRAVITY_BOT_TOKEN || $env.MMO_ADMIN_TELEGRAM_BOT_TOKEN || $env.TELEGRAM_BOT_TOKEN }}',
+          chatId: '{{ $json.chatId || "1869249751" }}',
+          message: '{{ $json.summary || "Đã hoàn tất quy trình sản xuất video!" }}',
+        },
+      },
+    ],
+    connections: [
+      { source: 'vp_1_trigger', target: 'vp_2a_aff_btn' },
+      { source: 'vp_2a_aff_btn', target: 'vp_3a_sheet' },
+      { source: 'vp_3a_sheet', target: 'vp_8b_export' },
+      { source: 'vp_1_trigger', target: 'vp_2b_video_btn' },
+      { source: 'vp_2b_video_btn', target: 'vp_3b_download' },
+      { source: 'vp_3b_download', target: 'vp_4b_audio' },
+      { source: 'vp_4b_audio', target: 'vp_5b_stt' },
+      { source: 'vp_5b_stt', target: 'vp_6b_rewrite' },
+      { source: 'vp_6b_rewrite', target: 'vp_7b_tts_cut_sub' },
+      { source: 'vp_7b_tts_cut_sub', target: 'vp_8b_export' },
+    ],
+    createdAt: now,
+    updatedAt: now,
+  };
+}

@@ -4,8 +4,20 @@ import axios from 'axios';
 import { v4 as uuidv4 } from 'uuid';
 import { globalWorkflowStore } from '../storage/store.js';
 import { globalCloudBackup } from '../storage/cloud-backup.js';
+import { globalMMOVault } from '../storage/mmo-vault.js';
 import { globalAIRouter } from '../ai/router.js';
 import { extractDocumentOrOCR } from '../utils/doc-ocr-parser.js';
+import {
+  downloadVideoNoWatermark,
+  extractAudioFromVideo,
+  transcribeAudioToText,
+  rewriteScriptWithAI,
+  synthesizeVietnameseSpeech,
+  renderFinalVideos,
+  VideoOrientation,
+  VideoSourcePlatform,
+  VideoTargetPlatform,
+} from '../utils/video-pipeline.js';
 
 export interface IAntigravityChatMsg {
   role: 'user' | 'assistant';
@@ -122,8 +134,27 @@ export interface IStudioJob {
   error?: string;
 }
 
+export interface IVideoPipelineState {
+  sourceUrl: string;
+  platform: VideoSourcePlatform;
+  title: string;
+  videoPath: string;
+  durationSec: number;
+  audioPath?: string;
+  transcript?: string;
+  editedScript?: string;
+  voicePath?: string;
+  splitSeconds: number; // 0 = no split, 30 / 45 / 60
+  addVietsub: boolean;
+  updatedAt: number;
+}
+
 class AntigravityBotEngine {
-  private pendingInput = new Map<string, { type: 'editcode' | 'createfile' | 'set_title' | 'studio_image' | 'studio_video'; expiresAt: number }>();
+  private pendingInput = new Map<
+    string,
+    { type: 'editcode' | 'createfile' | 'set_title' | 'studio_image' | 'studio_video' | 'aff_link' | 'video_link' | 'vp_manual_edit'; expiresAt: number }
+  >();
+  private videoPipelineByChat = new Map<string, IVideoPipelineState>();
   private studioJobs: IStudioJob[] = [];
   private lastBridgeHeartbeatAt = 0;
   private bridgeEmail = GOOGLE_PRIMARY_EMAIL;
@@ -713,6 +744,10 @@ class AntigravityBotEngine {
           `• Phiên: ${session.title} (${session.messages.length} tin)`,
         [
           [
+            { text: '🛒 Gửi link aff', callback_data: 'ag:aff_link_mode' },
+            { text: '🎬 Link video', callback_data: 'ag:video_link_mode' },
+          ],
+          [
             { text: '🚀 Mở Antigravity', url: ANTIGRAVITY_REMOTE_URL },
             { text: '🎨 Studio Ảnh/Video AI', callback_data: 'ag:studio' },
           ],
@@ -728,6 +763,167 @@ class AntigravityBotEngine {
           [{ text: `🏷️ Đổi xưng hô (${title})`, callback_data: 'ag:title_menu' }],
         ]
       );
+    };
+
+    const sendMediaFile = async (method: 'sendVideo' | 'sendAudio', field: 'video' | 'audio', filePath: string, caption: string) => {
+      try {
+        const stat = fs.statSync(filePath);
+        if (stat.size > 49 * 1024 * 1024) {
+          await reply(`⚠️ File quá 49MB (${(stat.size / 1024 / 1024).toFixed(1)}MB) nên Telegram giới hạn tải trực tiếp. File đã lưu tại: \`${path.basename(filePath)}\``);
+          return false;
+        }
+        const buf = fs.readFileSync(filePath);
+        const mime = method === 'sendVideo' ? 'video/mp4' : 'audio/mpeg';
+        const form = new FormData();
+        form.append('chat_id', String(payload.chatId));
+        form.append('caption', caption.slice(0, 1000));
+        form.append(field, new Blob([buf], { type: mime }), path.basename(filePath));
+        await axios.post(`https://api.telegram.org/bot${botToken}/${method}`, form, { timeout: 120000 });
+        return true;
+      } catch (err: any) {
+        await reply(`⚠️ Chưa gửi được file lên Telegram (${err?.message || 'timeout'}), nhưng file đã xử lý xong tại \`${path.basename(filePath)}\`.`);
+        return false;
+      }
+    };
+
+    const showVideoPipelineBoard = async (st: IVideoPipelineState, headerNote?: string) => {
+      const title = this.getHonorific(this.readStore(), chatKey);
+      const splitLabel = st.splitSeconds > 0 ? `${st.splitSeconds}s/clip` : 'Giữ nguyên 1 clip';
+      const subLabel = st.addVietsub ? 'BẬT' : 'TẮT';
+      const statusText =
+        `${headerNote ? `${headerNote}\n\n` : ''}` +
+        `🎬 BẢNG ĐIỀU KHIỂN QUY TRÌNH VIDEO (KHÔNG LOGO)\n` +
+        `• Nguồn: ${st.platform.toUpperCase()} (${Math.round(st.durationSec || 0)}s)\n` +
+        `• Tiêu đề: ${st.title.slice(0, 90)}\n` +
+        `• 1. Tải video: ✅ Xong\n` +
+        `• 2. Tách âm thanh: ${st.audioPath ? '✅ Đã tách MP3' : '⬜ Chưa tách'}\n` +
+        `• 3. Âm thanh → Văn bản: ${st.transcript ? '✅ Đã chuyển' : '⬜ Chưa chuyển'}\n` +
+        `• 4. Sửa đổi văn bản: ${st.editedScript ? '✅ Đã biên tập' : '⬜ Chưa sửa'}\n` +
+        `• 5. Văn bản → Âm thanh: ${st.voicePath ? '✅ Đã lồng tiếng Việt' : '⬜ Giữ tiếng gốc'}\n` +
+        `• 6. Cắt nhiều video nhỏ: ${splitLabel} | Vietsub: ${subLabel}\n\n` +
+        `👉 Dạ ${title}, chọn bước muốn xử lý hoặc bấm **Chạy Trọn Gói Full**:`;
+      await reply(statusText, [
+        [
+          { text: '🎵 Tách âm thanh', callback_data: 'ag:vp_audio' },
+          { text: '📝 Âm thanh → Văn bản', callback_data: 'ag:vp_stt' },
+        ],
+        [
+          { text: '🤖 AI Sửa văn bản', callback_data: 'ag:vp_ai_edit' },
+          { text: '✏️ Tự sửa văn bản', callback_data: 'ag:vp_manual_edit' },
+        ],
+        [
+          { text: '🗣️ Văn bản → Âm thanh', callback_data: 'ag:vp_tts' },
+          { text: `✂️ Cắt: ${splitLabel}`, callback_data: 'ag:vp_split' },
+        ],
+        [
+          { text: `🇻🇳 Vietsub: ${subLabel}`, callback_data: 'ag:vp_sub' },
+          { text: '⚡ Full A→Z Dọc 9:16', callback_data: 'ag:vp_full:vertical' },
+        ],
+        [
+          { text: '📱 Xuất Dọc 9:16 (TikTok/YT Reels/Douyin)', callback_data: 'ag:vp_render:vertical:tiktok' },
+        ],
+        [
+          { text: '🖥️ Xuất Ngang 16:9 (YouTube/Facebook)', callback_data: 'ag:vp_render:horizontal:youtube' },
+        ],
+        [
+          { text: '⚡ Full A→Z Ngang 16:9', callback_data: 'ag:vp_full:horizontal' },
+          { text: '🎬 Link video khác', callback_data: 'ag:video_link_mode' },
+        ],
+      ]);
+    };
+
+    const handleAffLinkSubmission = async (inputText: string) => {
+      const title = this.getHonorific(this.readStore(), chatKey);
+      const urls = Array.from(new Set(inputText.match(/https?:\/\/[^\s]+/gi) || []));
+      if (urls.length === 0) {
+        await reply(`⚠️ Dạ ${title}, em chưa thấy đường link nào trong tin nhắn. ${title} dán link (https://...) gửi lại giúp em nhé!`);
+        return;
+      }
+      let syncedCount = 0;
+      const savedLines: string[] = [];
+      for (const u of urls) {
+        const plat = /shopee|shp\.ee/i.test(u)
+          ? 'shopee'
+          : /tiktok/i.test(u)
+            ? 'tiktok'
+            : /facebook|fb\./i.test(u)
+              ? 'facebook'
+              : /youtube|youtu\.be/i.test(u)
+                ? 'youtube'
+                : 'other';
+        const item = await globalMMOVault.addLink({
+          platform: plat,
+          originalUrl: u,
+          note: `Gửi từ nút Gửi link aff (${title})`,
+          chatId: chatKey,
+        });
+        if (item.syncedToSheet) syncedCount++;
+        savedLines.push(`• ${u}${item.affiliateUrl ? `\n  ↳ Aff: ${item.affiliateUrl}` : ''}`);
+      }
+      const summary = globalMMOVault.getRevenueSummary();
+      const sheetUrl = globalMMOVault.read().sheets.shopee?.url || '';
+      const data = this.readStore();
+      this.recordMemory(data, chatKey, 'link', `Đã lưu ${urls.length} link aff vào Google Sheet: ${urls.join(', ')}`);
+      this.writeStore(data);
+
+      await reply(
+        `✅ Dạ ${title}, em Vince đã nhận **${urls.length} link mới** và lưu vào Google Sheet!\n` +
+          `📦 Kho hiện đã có **${summary.totalLinks} link** (${summary.shopeeLinksCount} link Shopee Aff).\n` +
+          `📊 Đồng bộ Google Sheet: ${syncedCount}/${urls.length} dòng thành công.\n\n` +
+          `${savedLines.slice(0, 6).join('\n')}`,
+        [
+          [
+            { text: '🛒 Gửi thêm link aff', callback_data: 'ag:aff_link_mode' },
+            { text: '🎬 Link video', callback_data: 'ag:video_link_mode' },
+          ],
+          ...(sheetUrl ? [[{ text: '📊 Mở Google Sheet Kho Link', url: sheetUrl }]] : []),
+          [{ text: '🏠 Menu Vince', callback_data: 'ag:menu' }],
+        ]
+      );
+    };
+
+    const handleVideoLinkDownload = async (inputText: string) => {
+      const title = this.getHonorific(this.readStore(), chatKey);
+      const urlMatch = inputText.match(/https?:\/\/[^\s]+/i);
+      if (!urlMatch) {
+        await reply(`⚠️ Dạ ${title}, em chưa thấy link video hợp lệ. Hãy gửi link từ YouTube, Facebook, Douyin, TikTok hoặc phimai.upco.vn ạ!`);
+        return;
+      }
+      const videoUrl = urlMatch[0];
+      await reply(`⏳ Dạ ${title}, em Vince đang tải video **KHÔNG LOGO** từ:\n${videoUrl}\n(${title} chờ em vài giây nhé!)`);
+      try {
+        const dl = await downloadVideoNoWatermark(videoUrl);
+        const state: IVideoPipelineState = {
+          sourceUrl: videoUrl,
+          platform: dl.platform,
+          title: dl.title,
+          videoPath: dl.filePath,
+          durationSec: dl.durationSec,
+          splitSeconds: 45,
+          addVietsub: true,
+          updatedAt: Date.now(),
+        };
+        this.videoPipelineByChat.set(chatKey, state);
+
+        // Also log video link to memory
+        const data = this.readStore();
+        this.recordMemory(data, chatKey, 'link', `Video không logo (${dl.platform}): ${dl.title} — ${videoUrl}`);
+        this.writeStore(data);
+
+        // Send downloaded watermark-free video right to Telegram
+        await sendMediaFile(
+          'sendVideo',
+          'video',
+          dl.filePath,
+          `✅ Dạ ${title}, video KHÔNG LOGO (${dl.platform.toUpperCase()} • ${Math.round(dl.durationSec)}s): ${dl.title}`
+        );
+        await showVideoPipelineBoard(state, `✅ Đã tải xong video không logo (${(dl.sizeBytes / 1024 / 1024).toFixed(1)} MB)!`);
+      } catch (err: any) {
+        await reply(
+          `❌ Dạ ${title}, em chưa tải được video này:\n${err?.message || 'Lỗi tải video'}\n\n${title} kiểm tra xem video có để chế độ công khai không rồi thử gửi lại giúp em nhé!`,
+          [[{ text: '🎬 Thử lại Link video', callback_data: 'ag:video_link_mode' }, { text: '🏠 Menu Vince', callback_data: 'ag:menu' }]]
+        );
+      }
     };
 
     const showMediaStudioMenu = async () => {
@@ -1266,13 +1462,235 @@ class AntigravityBotEngine {
         await reply(`🎬 Dạ ${title}, ${title} muốn làm video AI chủ đề gì ạ?\n(Mô tả ngắn gọn, em Vince sẽ lên Prompt đạo diễn chuẩn Google Flow Veo 3 + góc máy + âm thanh cho tài khoản ${GOOGLE_PRIMARY_EMAIL} ạ!)`);
         return true;
       }
+      if (action === 'aff_link_mode') {
+        const title = this.getHonorific(this.readStore(), chatKey);
+        this.pendingInput.set(chatKey, { type: 'aff_link', expiresAt: Date.now() + 15 * 60 * 1000 });
+        await answerCb('Gửi link Affiliate');
+        await reply(
+          `🛒 Dạ ${title}, hãy gửi **1 hoặc nhiều link Affiliate** (Shopee / TikTok Shop / Lazada...) vào đây!\n` +
+            `Em Vince sẽ tự động lưu vào **Google Sheet (01_Kho_Link_Shopee_Affiliate)** và báo số lượng kho ngay ạ.`
+        );
+        return true;
+      }
+      if (action === 'video_link_mode') {
+        const title = this.getHonorific(this.readStore(), chatKey);
+        this.pendingInput.set(chatKey, { type: 'video_link', expiresAt: Date.now() + 15 * 60 * 1000 });
+        await answerCb('Gửi link video không logo');
+        await reply(
+          `🎬 Dạ ${title}, hãy dán **link video** từ một trong 5 nguồn sau:\n` +
+            `• YouTube\n• Facebook\n• Douyin\n• TikTok\n• phimai.upco.vn\n\n` +
+            `Em Vince sẽ tải video **KHÔNG LOGO** rồi mở đủ các bước: Tách âm thanh → Văn bản → Sửa văn bản → Lồng tiếng Việt → Cắt clip nhỏ + Vietsub (Ngang 16:9 / Dọc 9:16) ạ!`
+        );
+        return true;
+      }
+      if (action === 'vp_audio' || action === 'vp_stt' || action === 'vp_ai_edit' || action === 'vp_manual_edit' || action === 'vp_tts' || action === 'vp_split' || action === 'vp_sub' || action === 'vp_render' || action === 'vp_full') {
+        const title = this.getHonorific(this.readStore(), chatKey);
+        const st = this.videoPipelineByChat.get(chatKey);
+        if (!st || !fs.existsSync(st.videoPath)) {
+          await answerCb('Chưa có video');
+          await reply(`⚠️ Dạ ${title}, phiên video hiện tại đã trống. Bấm **🎬 Link video** để gửi link video mới giúp em nhé!`, [
+            [{ text: '🎬 Link video', callback_data: 'ag:video_link_mode' }],
+          ]);
+          return true;
+        }
+
+        if (action === 'vp_split') {
+          const cycle = [0, 30, 45, 60];
+          const idx = cycle.indexOf(st.splitSeconds);
+          st.splitSeconds = cycle[(idx + 1) % cycle.length];
+          st.updatedAt = Date.now();
+          await answerCb(st.splitSeconds ? `Cắt mỗi ${st.splitSeconds}s` : 'Giữ nguyên 1 clip');
+          await showVideoPipelineBoard(st, `✂️ Đã đổi chế độ cắt clip: ${st.splitSeconds ? `${st.splitSeconds}s/video nhỏ` : 'Giữ nguyên 1 clip'}`);
+          return true;
+        }
+
+        if (action === 'vp_sub') {
+          st.addVietsub = !st.addVietsub;
+          st.updatedAt = Date.now();
+          await answerCb(st.addVietsub ? 'Đã BẬT Vietsub' : 'Đã TẮT Vietsub');
+          await showVideoPipelineBoard(st, `🇻🇳 Đã ${st.addVietsub ? 'BẬT' : 'TẮT'} tự động gắn Vietsub vào video.`);
+          return true;
+        }
+
+        if (action === 'vp_manual_edit') {
+          this.pendingInput.set(chatKey, { type: 'vp_manual_edit', expiresAt: Date.now() + 15 * 60 * 1000 });
+          await answerCb('Nhập văn bản mới');
+          await reply(
+            `✏️ Dạ ${title}, hãy nhắn **văn bản tiếng Việt mới** (hoặc nhắn yêu cầu sửa, VD: \`sửa: viết hài hước hơn\`) để em cập nhật cho giọng đọc & Vietsub ạ!\n\n` +
+              `📄 Văn bản hiện tại:\n${(st.editedScript || st.transcript || '(Chưa tách văn bản)').slice(0, 1500)}`
+          );
+          return true;
+        }
+
+        if (action === 'vp_audio') {
+          await answerCb('Đang tách âm thanh...');
+          await reply(`🎵 Dạ ${title}, em Vince đang tách âm thanh MP3 từ video...`);
+          try {
+            const { audioPath } = await extractAudioFromVideo(st.videoPath);
+            st.audioPath = audioPath;
+            st.updatedAt = Date.now();
+            await sendMediaFile('sendAudio', 'audio', audioPath, `🎵 Âm thanh đã tách từ: ${st.title}`);
+            await showVideoPipelineBoard(st, '✅ Bước 2: Đã tách âm thanh MP3 xong!');
+          } catch (err: any) {
+            await reply(`❌ Dạ ${title}, lỗi tách âm thanh: ${err?.message}`);
+          }
+          return true;
+        }
+
+        if (action === 'vp_stt') {
+          await answerCb('Đang chuyển âm thanh -> văn bản...');
+          await reply(`📝 Dạ ${title}, em Vince đang chạy Whisper AI chuyển âm thanh thành văn bản...`);
+          try {
+            if (!st.audioPath || !fs.existsSync(st.audioPath)) {
+              const { audioPath } = await extractAudioFromVideo(st.videoPath);
+              st.audioPath = audioPath;
+            }
+            const stt = await transcribeAudioToText(st.audioPath);
+            st.transcript = stt.text;
+            st.updatedAt = Date.now();
+            await reply(`📝 Dạ ${title}, văn bản trích xuất (${stt.engine}):\n\n${stt.text.slice(0, 3200)}`);
+            await showVideoPipelineBoard(st, '✅ Bước 3: Đã chuyển âm thanh thành văn bản!');
+          } catch (err: any) {
+            await reply(`❌ Dạ ${title}, lỗi chuyển âm thanh thành văn bản: ${err?.message}`);
+          }
+          return true;
+        }
+
+        if (action === 'vp_ai_edit') {
+          await answerCb('AI đang sửa văn bản...');
+          await reply(`🤖 Dạ ${title}, em Vince đang dịch Việt hóa & biên tập lại lời thoại cuốn hút...`);
+          try {
+            if (!st.transcript) {
+              if (!st.audioPath || !fs.existsSync(st.audioPath)) {
+                const { audioPath } = await extractAudioFromVideo(st.videoPath);
+                st.audioPath = audioPath;
+              }
+              const stt = await transcribeAudioToText(st.audioPath);
+              st.transcript = stt.text;
+            }
+            st.editedScript = await rewriteScriptWithAI(st.transcript);
+            st.updatedAt = Date.now();
+            await reply(`✏️ Dạ ${title}, kịch bản sau khi AI biên tập lại:\n\n${st.editedScript.slice(0, 3200)}`);
+            await showVideoPipelineBoard(st, '✅ Bước 4: Đã sửa đổi & Việt hóa văn bản xong!');
+          } catch (err: any) {
+            await reply(`❌ Dạ ${title}, lỗi biên tập văn bản: ${err?.message}`);
+          }
+          return true;
+        }
+
+        if (action === 'vp_tts') {
+          await answerCb('Đang tạo giọng lồng tiếng Việt...');
+          const scriptToRead = (st.editedScript || st.transcript || '').trim();
+          if (!scriptToRead) {
+            await reply(`⚠️ Dạ ${title}, chưa có văn bản để đọc. Hãy bấm **📝 Âm thanh → Văn bản** hoặc **✏️ Tự sửa văn bản** trước ạ!`);
+            return true;
+          }
+          await reply(`🗣️ Dạ ${title}, em Vince đang chuyển văn bản thành giọng đọc tiếng Việt...`);
+          try {
+            const tts = await synthesizeVietnameseSpeech(scriptToRead);
+            st.voicePath = tts.voicePath;
+            st.updatedAt = Date.now();
+            await sendMediaFile('sendAudio', 'audio', tts.voicePath, `🗣️ Giọng lồng tiếng Việt mới (${tts.engine})`);
+            await showVideoPipelineBoard(st, '✅ Bước 5: Đã chuyển văn bản thành âm thanh lồng tiếng Việt!');
+          } catch (err: any) {
+            await reply(`❌ Dạ ${title}, lỗi tạo giọng đọc TTS: ${err?.message}`);
+          }
+          return true;
+        }
+
+        if (action === 'vp_render') {
+          const [orientRaw, platRaw] = val.split(':');
+          const orientation: VideoOrientation = orientRaw === 'horizontal' ? 'horizontal' : 'vertical';
+          const targetPlatform: VideoTargetPlatform = (['tiktok', 'youtube', 'facebook', 'douyin'].includes(platRaw)
+            ? platRaw
+            : orientation === 'vertical'
+              ? 'tiktok'
+              : 'youtube') as VideoTargetPlatform;
+          await answerCb(`Đang xuất video ${orientation === 'vertical' ? '9:16 Dọc' : '16:9 Ngang'}...`);
+          await reply(
+            `🎬 Dạ ${title}, em Vince đang render video **${orientation === 'vertical' ? 'Dọc 9:16 (TikTok / YT Reels / Douyin)' : 'Ngang 16:9 (YouTube / Facebook)'}**` +
+              `${st.splitSeconds ? ` • Cắt mỗi ${st.splitSeconds}s` : ''}${st.addVietsub ? ' • Kèm Vietsub' : ''}...`
+          );
+          try {
+            const parts = await renderFinalVideos({
+              sourceVideoPath: st.videoPath,
+              voiceAudioPath: st.voicePath,
+              vietsubText: st.addVietsub ? st.editedScript || st.transcript : undefined,
+              orientation,
+              targetPlatform,
+              splitSeconds: st.splitSeconds,
+            });
+            for (const p of parts) {
+              await sendMediaFile(
+                'sendVideo',
+                'video',
+                p.filePath,
+                `✅ Phần ${p.partIndex}/${p.totalParts} • ${p.aspectRatio} (${p.targetPlatform.toUpperCase()}) • ${p.durationSec}s${p.hasVietsub ? ' • Vietsub' : ''}${p.hasNewVoice ? ' • Lồng tiếng Việt' : ''}`
+              );
+            }
+            await showVideoPipelineBoard(st, `🎉 Đã xuất thành công ${parts.length} video (${orientation === 'vertical' ? '9:16 Dọc' : '16:9 Ngang'})!`);
+          } catch (err: any) {
+            await reply(`❌ Dạ ${title}, lỗi render video: ${err?.message}`);
+          }
+          return true;
+        }
+
+        if (action === 'vp_full') {
+          const orientation: VideoOrientation = val === 'horizontal' ? 'horizontal' : 'vertical';
+          const targetPlatform: VideoTargetPlatform = orientation === 'vertical' ? 'tiktok' : 'youtube';
+          await answerCb('Đang chạy trọn gói A → Z...');
+          await reply(
+            `⚡ Dạ ${title}, em Vince đang chạy **TRỌN GÓI A → Z** (${orientation === 'vertical' ? 'Dọc 9:16 TikTok/Reels/Douyin' : 'Ngang 16:9 YouTube/Facebook'}):\n` +
+              `Tách âm thanh → Whisper STT → AI Việt hóa → Lồng tiếng Việt → Cắt clip nhỏ (${st.splitSeconds || 'nguyên bản'}s) + Vietsub...\n` +
+              `(${title} chờ em khoảng 30–90 giây nhé!)`
+          );
+          try {
+            if (!st.audioPath || !fs.existsSync(st.audioPath)) {
+              const { audioPath } = await extractAudioFromVideo(st.videoPath);
+              st.audioPath = audioPath;
+            }
+            if (!st.transcript) {
+              const stt = await transcribeAudioToText(st.audioPath);
+              st.transcript = stt.text;
+            }
+            if (!st.editedScript) {
+              st.editedScript = await rewriteScriptWithAI(st.transcript);
+            }
+            if (!st.voicePath || !fs.existsSync(st.voicePath)) {
+              const tts = await synthesizeVietnameseSpeech(st.editedScript);
+              st.voicePath = tts.voicePath;
+            }
+            const parts = await renderFinalVideos({
+              sourceVideoPath: st.videoPath,
+              voiceAudioPath: st.voicePath,
+              vietsubText: st.addVietsub ? st.editedScript : undefined,
+              orientation,
+              targetPlatform,
+              splitSeconds: st.splitSeconds,
+            });
+            await reply(`📝 Kịch bản Vietsub & Lồng tiếng:\n${st.editedScript.slice(0, 1500)}`);
+            for (const p of parts) {
+              await sendMediaFile(
+                'sendVideo',
+                'video',
+                p.filePath,
+                `🎬 [Full A→Z] Phần ${p.partIndex}/${p.totalParts} • ${p.aspectRatio} • ${p.durationSec}s${p.hasVietsub ? ' • Vietsub' : ''} • Lồng tiếng Việt`
+              );
+            }
+            await showVideoPipelineBoard(st, `🎉 Hoàn tất TRỌN GÓI A → Z! Đã gửi ${parts.length} video thành phẩm cho ${title}!`);
+          } catch (err: any) {
+            await reply(`❌ Dạ ${title}, lỗi khi chạy trọn gói: ${err?.message}`);
+          }
+          return true;
+        }
+      }
       if (action === 'workflows') {
         await answerCb();
         return false; // let TelegramPollingManager handle /workflows inline buttons
       }
     }
 
-    // 2. Pending interactive prompt (Edit/Create file, Custom Honorific, or Studio Image/Video)
+    // 2. Pending interactive prompt (Edit/Create file, Custom Honorific, Studio Image/Video, Aff Link, Video Link)
     const pending = this.pendingInput.get(chatKey);
     if (pending && pending.expiresAt > Date.now() && raw && !raw.startsWith('/')) {
       this.pendingInput.delete(chatKey);
@@ -1286,6 +1704,29 @@ class AntigravityBotEngine {
           `✅ Dạ ${chosenTitle}! Em là Vince — em đã lưu cách xưng hô mới ("em – ${chosenTitle}") rồi ạ. ${chosenTitle} cần em hỗ trợ việc gì cứ nhắn ngay nhé!`,
           [[{ text: '🏠 Menu Vince', callback_data: 'ag:menu' }]]
         );
+        return true;
+      }
+      if (pending.type === 'aff_link') {
+        await handleAffLinkSubmission(raw);
+        return true;
+      }
+      if (pending.type === 'video_link') {
+        await handleVideoLinkDownload(raw);
+        return true;
+      }
+      if (pending.type === 'vp_manual_edit') {
+        const st = this.videoPipelineByChat.get(chatKey);
+        if (st) {
+          if (/^(?:sửa|edit|chỉnh)\s*:/i.test(raw)) {
+            const instr = raw.replace(/^(?:sửa|edit|chỉnh)\s*:/i, '').trim();
+            st.editedScript = await rewriteScriptWithAI(st.editedScript || st.transcript || '', instr);
+          } else {
+            st.editedScript = raw;
+          }
+          st.voicePath = undefined; // reset TTS so new script will be synthesized
+          st.updatedAt = Date.now();
+          await showVideoPipelineBoard(st, `✅ Đã cập nhật văn bản mới (${st.editedScript.length} ký tự)! Bấm **🗣️ Văn bản → Âm thanh** hoặc **📱 Xuất Dọc / 🖥️ Xuất Ngang** nhé!`);
+        }
         return true;
       }
       if (pending.type === 'studio_image') {
@@ -1306,6 +1747,26 @@ class AntigravityBotEngine {
       const cmd = (m?.[1] || '').toLowerCase();
       const arg = (m?.[2] || '').trim();
 
+      if (cmd === 'aff' || cmd === 'linkaff' || cmd === 'guilinkaff') {
+        if (arg) {
+          await handleAffLinkSubmission(arg);
+        } else {
+          const title = this.getHonorific(this.readStore(), chatKey);
+          this.pendingInput.set(chatKey, { type: 'aff_link', expiresAt: Date.now() + 15 * 60 * 1000 });
+          await reply(`🛒 Dạ ${title}, gửi 1 hoặc nhiều link Affiliate vào đây để em Vince lưu vào Google Sheet nhé!`);
+        }
+        return true;
+      }
+      if (cmd === 'linkvideo' || cmd === 'taivideo' || cmd === 'dlvideo') {
+        if (arg) {
+          await handleVideoLinkDownload(arg);
+        } else {
+          const title = this.getHonorific(this.readStore(), chatKey);
+          this.pendingInput.set(chatKey, { type: 'video_link', expiresAt: Date.now() + 15 * 60 * 1000 });
+          await reply(`🎬 Dạ ${title}, gửi link video (YouTube / Facebook / Douyin / TikTok / phimai.upco.vn) vào đây để em tải KHÔNG LOGO & xử lý ạ!`);
+        }
+        return true;
+      }
       if (cmd === 'start') {
         const data = this.readStore();
         if (!data.preferredTitleByChat?.[chatKey]) {

@@ -24,6 +24,7 @@ import {
   SUPER_CHATBOT_PROJECT_ID,
   createSuperChatbotProject,
   createSuperChatbotWorkflow,
+  createAffVideoProductionWorkflow,
 } from './super-chatbot-seed.js';
 
 export class WorkflowStore {
@@ -328,6 +329,12 @@ export class WorkflowStore {
     const desired = createSuperChatbotWorkflow();
     if (!this.workflows.has(desired.id)) {
       this.workflows.set(desired.id, desired);
+      dirtyWorkflows = true;
+    }
+
+    const desiredVideoAff = createAffVideoProductionWorkflow();
+    if (!this.workflows.has(desiredVideoAff.id)) {
+      this.workflows.set(desiredVideoAff.id, desiredVideoAff);
       dirtyWorkflows = true;
     }
 
