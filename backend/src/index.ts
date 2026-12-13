@@ -5,6 +5,7 @@ import axios from 'axios';
 import { createServer } from './api/server.js';
 import { globalCronScheduler } from './scheduler/cron-manager.js';
 import { globalTelegramPoller } from './scheduler/telegram-poller.js';
+import { globalSocialPublisher } from './scheduler/social-publisher.js';
 import { globalCloudBackup } from './storage/cloud-backup.js';
 
 const PORT = Number(process.env.PORT) || 5678;
@@ -30,6 +31,7 @@ server.listen(PORT, '0.0.0.0', async () => {
   // 2. Re-activate everything that was published before the restart
   globalCronScheduler.start();
   globalTelegramPoller.start();
+  globalSocialPublisher.start();
 
   // 3. Keep the free instance awake (Render sleeps after 15 min without inbound traffic)
   const keepAliveUrl = process.env.RENDER_EXTERNAL_URL || process.env.KEEP_ALIVE_URL;

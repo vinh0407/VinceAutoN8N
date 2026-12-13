@@ -602,23 +602,66 @@ export async function transcribeAudioToText(audioPath: string): Promise<{ text: 
   };
 }
 
+export function getQrDonatePath(): string {
+  const dir = path.join(globalWorkflowStore.getDataDir(), 'media');
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+  return path.join(dir, 'qr_donate.png');
+}
+
+export function detectVietnameseLanguage(text: string): boolean {
+  const sample = (text || '').trim();
+  if (!sample) return false;
+  const vnDiacritics = (sample.match(/[ăâđêôơưàáảãạằắẳẵặầấẩẫậèéẻẽẹềếểễệìíỉĩịòóỏõọồốổỗộờớởỡợùúủũụừứửữựỳýỷỹỵ]/gi) || []).length;
+  const cjkChars = (sample.match(/[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/g) || []).length;
+  if (cjkChars > 8 && vnDiacritics < 4) return false;
+  return vnDiacritics >= 4 || /\b(không|của|được|những|người|video này|lồng tiếng|review|phim)\b/i.test(sample);
+}
+
+export function sanitizeVietnameseCredits(text: string): { cleaned: string; replacedCount: number } {
+  let out = text;
+  let replacedCount = 0;
+  const patterns: Array<[RegExp, string]> = [
+    [/(video\s+này\s+(?:được\s+)?(?:lồng\s+tiếng|thuyết\s+minh|dịch|vietsub|biên\s+tập|review|sản\s+xuất|thực\s+hiện)(?:\s*(?:,|và)\s*(?:lồng\s+tiếng|thuyết\s+minh|dịch|vietsub|biên\s+tập|review))*\s+(?:bởi|của|từ)\s+)[^\n.!?,;]{1,65}/gi, '$1Tiểu Vinh review'],
+    [/((?:lồng\s+tiếng|thuyết\s+minh|dịch\s+thuật|vietsub|subteam|biên\s+tập|review)\s+(?:và\s+dịch\s+)?(?:bởi|by|của|từ)\s+)[^\n.!?,;]{1,55}/gi, '$1Tiểu Vinh review'],
+    [/((?:chào\s+mừng|xin\s+chào)[^\n.!?]{0,40}(?:đến\s+với|tới)\s+kênh\s+)[^\n.!?,;]{1,50}/gi, '$1Tiểu Vinh review'],
+    [/(đăng\s+ký\s+kênh\s+)[^\n.!?,;]{1,45}/gi, '$1Tiểu Vinh review'],
+  ];
+  for (const [rx, rep] of patterns) {
+    out = out.replace(rx, (...args) => {
+      replacedCount++;
+      return `${args[1]}Tiểu Vinh review`;
+    });
+  }
+  return { cleaned: out, replacedCount };
+}
+
 /**
  * Step 4: AI Rewrite & Vietnamese Localization (Sửa đổi văn bản)
+ * - Foreign audio (Chinese/English/Korean/Japanese...): translates to natural Vietnamese & polishes for dubbing/Vietsub.
+ * - Vietnamese audio: removes old translator/dubber/channel credits and replaces with "Tiểu Vinh review".
  */
 export async function rewriteScriptWithAI(
   transcript: string,
-  instruction = 'Dịch sang tiếng Việt tự nhiên (nếu là tiếng Trung/Anh), viết lại thành kịch bản lồng tiếng review/kể chuyện cuốn hút, nhịp nhanh, dễ nghe trên TikTok/Reels/YouTube, bỏ từ thừa.'
+  instruction?: string
 ): Promise<string> {
+  const isVietnamese = detectVietnameseLanguage(transcript);
+  const pre = isVietnamese ? sanitizeVietnameseCredits(transcript) : { cleaned: transcript, replacedCount: 0 };
+  const effectiveInstruction =
+    instruction ||
+    (isVietnamese
+      ? 'Đây là bản gỡ băng tiếng Việt. Hãy giữ nguyên nội dung chính, xóa sạch mọi tên kênh/người dịch/nhóm lồng tiếng cũ (như "video này lồng tiếng bởi...", "dịch bởi...", "kênh ...") và đổi toàn bộ thành "Tiểu Vinh review". Viết lại câu chữ trôi chảy, tự nhiên để AI lồng tiếng lại và gắn Vietsub.'
+      : 'Dịch sát nghĩa và tự nhiên sang tiếng Việt (nếu là tiếng Trung/Anh/Hàn/Nhật), biên tập thành kịch bản lồng tiếng review/kể chuyện cuốn hút cho TikTok/YouTube/Facebook, nếu có câu giới thiệu kênh thì dùng tên "Tiểu Vinh review".');
+
   const aiRes = await globalAIRouter.routeAndExecute(
     [
       {
         role: 'system',
         content:
-          'Bạn là biên kịch lồng tiếng TikTok/YouTube/Reels chuyên nghiệp. Chỉ trả về ĐÚNG phần lời thoại tiếng Việt đã biên tập sẵn để đọc TTS và làm phụ đề Vietsub (KHÔNG ghi chú thích, KHÔNG ghi mở đầu kiểu "Đây là bản sửa:", KHÔNG dùng markdown hay ký hiệu lạ).',
+          'Bạn là biên kịch & dịch giả lồng tiếng chuyên nghiệp cho kênh "Tiểu Vinh review". Chỉ trả về ĐÚNG phần lời thoại tiếng Việt hoàn chỉnh để đọc TTS và tạo phụ đề Vietsub (KHÔNG giải thích, KHÔNG mở đầu kiểu "Đây là bản dịch:", KHÔNG dùng markdown hay ký hiệu lạ). Nếu thấy bất kỳ tên kênh/nhóm dịch/người lồng tiếng khác trong văn bản gốc, BẮT BUỘC đổi thành "Tiểu Vinh review".',
       },
       {
         role: 'user',
-        content: `Yêu cầu sửa đổi: ${instruction}\n\nVăn bản gốc từ video:\n${transcript.slice(0, 6000)}`,
+        content: `Yêu cầu xử lý: ${effectiveInstruction}\n\nVăn bản gốc từ video:\n${pre.cleaned.slice(0, 6000)}`,
       },
     ],
     'auto',
@@ -987,8 +1030,95 @@ export function writeRemotionPropsSpec(options: {
   return options.outPath;
 }
 
+async function appendQrOutroIfPresent(
+  ffmpeg: string,
+  clipPath: string,
+  qrImagePath: string,
+  orientation: VideoOrientation,
+  outPath: string
+): Promise<boolean> {
+  if (!qrImagePath || !fs.existsSync(qrImagePath)) return false;
+  const w = orientation === 'vertical' ? 720 : 1280;
+  const h = orientation === 'vertical' ? 1280 : 720;
+  const qrClipPath = `${outPath}.qr3s.mp4`;
+  try {
+    // Render 3-second QR outro matching target resolution & audio codec
+    await execFileAsync(
+      ffmpeg,
+      [
+        '-y',
+        '-loop',
+        '1',
+        '-t',
+        '3',
+        '-i',
+        qrImagePath,
+        '-f',
+        'lavfi',
+        '-t',
+        '3',
+        '-i',
+        'anullsrc=channel_layout=stereo:sample_rate=44100',
+        '-vf',
+        `scale=${w}:${h}:force_original_aspect_ratio=decrease,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=30`,
+        '-c:v',
+        'libx264',
+        '-preset',
+        'veryfast',
+        '-crf',
+        '24',
+        '-pix_fmt',
+        'yuv420p',
+        '-c:a',
+        'aac',
+        '-b:a',
+        '128k',
+        '-shortest',
+        qrClipPath,
+      ],
+      { timeout: 45000 }
+    );
+    // Concat clip + 3s QR outro cleanly
+    await execFileAsync(
+      ffmpeg,
+      [
+        '-y',
+        '-i',
+        clipPath,
+        '-i',
+        qrClipPath,
+        '-filter_complex',
+        '[0:v]fps=30,format=yuv420p[v0];[1:v]fps=30,format=yuv420p[v1];[0:a]aresample=44100,aformat=channel_layouts=stereo[a0];[1:a]aresample=44100,aformat=channel_layouts=stereo[a1];[v0][a0][v1][a1]concat=n=2:v=1:a=1[v][a]',
+        '-map',
+        '[v]',
+        '-map',
+        '[a]',
+        '-c:v',
+        'libx264',
+        '-preset',
+        'veryfast',
+        '-crf',
+        '24',
+        '-c:a',
+        'aac',
+        '-b:a',
+        '128k',
+        '-movflags',
+        '+faststart',
+        outPath,
+      ],
+      { timeout: 90000 }
+    );
+    try { fs.unlinkSync(qrClipPath); } catch { /* ignore */ }
+    return fs.existsSync(outPath) && fs.statSync(outPath).size > 5000;
+  } catch {
+    try { if (fs.existsSync(qrClipPath)) fs.unlinkSync(qrClipPath); } catch { /* ignore */ }
+    return false;
+  }
+}
+
 /**
- * Step 7 & 8: Split into parts (with PySceneDetect / FFmpeg Smart Scene Cuts) + Burn Vietsub + Replace Voiceover + Format 16:9 / 9:16
+ * Step 7 & 8: Split into parts (PySceneDetect / FFmpeg Smart Scene Cuts) + Burn Vietsub + Replace Voiceover + Blur 9:16 / 16:9 + QR Outro
  */
 export async function renderFinalVideos(options: {
   sourceVideoPath: string;
@@ -998,6 +1128,8 @@ export async function renderFinalVideos(options: {
   targetPlatform: VideoTargetPlatform;
   splitSeconds?: number; // 0 = single video, >0 = cut into multiple clips (e.g., 30s / 45s / 60s)
   maxParts?: number;
+  blurBackground?: boolean;
+  qrImagePath?: string;
 }): Promise<IRenderedVideoPart[]> {
   const ffmpeg = getFfmpegBin();
   const dir = getMediaWorkDir();
@@ -1005,14 +1137,11 @@ export async function renderFinalVideos(options: {
   const rawDuration = (await probeDurationSec(options.sourceVideoPath)) || 30;
   const voiceDuration = options.voiceAudioPath ? await probeDurationSec(options.voiceAudioPath) : 0;
   const effectiveDuration = Math.max(rawDuration, voiceDuration || 0);
+  const useBlurBg = options.orientation === 'vertical' && options.blurBackground !== false;
+  const qrPath = options.qrImagePath !== undefined ? options.qrImagePath : getQrDonatePath();
 
-  // Step A: Master composite (aspect ratio + optional new Vietnamese voiceover + optional burned Vietsub)
+  // Step A: Master composite (aspect ratio / blurred 9:16 + optional new Vietnamese voiceover + optional burned Vietsub)
   const masterPath = path.join(dir, `master_${options.targetPlatform}_${options.orientation}_${stamp}.mp4`);
-  const aspectFilter =
-    options.orientation === 'vertical'
-      ? 'scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280,setsar=1'
-      : 'scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720,setsar=1';
-
   let srtPath = '';
   if (options.vietsubText && options.vietsubText.trim().length > 2) {
     srtPath = path.join(dir, `vietsub_${stamp}.srt`);
@@ -1021,22 +1150,33 @@ export async function renderFinalVideos(options: {
 
   const runMasterRender = async (withSubtitles: boolean) => {
     const args: string[] = ['-y', '-i', options.sourceVideoPath];
-    if (options.voiceAudioPath && fs.existsSync(options.voiceAudioPath)) {
-      args.push('-i', options.voiceAudioPath);
-    }
+    const hasVoice = Boolean(options.voiceAudioPath && fs.existsSync(options.voiceAudioPath));
+    if (hasVoice) args.push('-i', options.voiceAudioPath!);
 
-    let vf = aspectFilter;
-    if (withSubtitles && srtPath) {
-      // Escape Windows/Linux path for ffmpeg subtitles filter
-      const escapedSrt = srtPath.replace(/\\/g, '/').replace(/:/g, '\\:');
-      vf += `,subtitles='${escapedSrt}':force_style='Fontsize=20,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,Outline=2,Shadow=1,Alignment=2,MarginV=55'`;
-    }
+    const escapedSrt = withSubtitles && srtPath ? srtPath.replace(/\\/g, '/').replace(/:/g, '\\:') : '';
+    const subFilter = escapedSrt
+      ? `,subtitles='${escapedSrt}':force_style='Fontsize=20,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,Outline=2,Shadow=1,Alignment=2,MarginV=55'`
+      : '';
 
-    args.push('-vf', vf);
-    if (options.voiceAudioPath && fs.existsSync(options.voiceAudioPath)) {
-      args.push('-map', '0:v:0', '-map', '1:a:0', '-shortest');
+    if (useBlurBg) {
+      const fc =
+        `[0:v]split=2[bg][fg];` +
+        `[bg]scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280,boxblur=20:5[bgb];` +
+        `[fg]scale=720:-2:force_original_aspect_ratio=decrease[fgs];` +
+        `[bgb][fgs]overlay=(W-w)/2:(H-h)/2,setsar=1${subFilter}[vout]`;
+      args.push('-filter_complex', fc, '-map', '[vout]');
     } else {
-      args.push('-map', '0:v:0', '-map', '0:a?');
+      const baseAspect =
+        options.orientation === 'vertical'
+          ? 'scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280,setsar=1'
+          : 'scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720,setsar=1';
+      args.push('-vf', `${baseAspect}${subFilter}`, '-map', '0:v:0');
+    }
+
+    if (hasVoice) {
+      args.push('-map', '1:a:0', '-shortest');
+    } else {
+      args.push('-map', '0:a?');
     }
     args.push('-c:v', 'libx264', '-preset', 'veryfast', '-crf', '24', '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', masterPath);
     await execFileAsync(ffmpeg, args, { timeout: 180000 });
@@ -1048,7 +1188,6 @@ export async function renderFinalVideos(options: {
       await runMasterRender(true);
       burnedVietsub = true;
     } catch {
-      // Fallback without libass burn if host lacks fonts/libass
       await runMasterRender(false);
     }
   } else {
@@ -1058,7 +1197,7 @@ export async function renderFinalVideos(options: {
   const masterDur = (await probeDurationSec(masterPath)) || effectiveDuration;
   const splitSec = Math.max(0, Number(options.splitSeconds || 0));
   const maxParts = Math.min(Math.max(Number(options.maxParts || 5), 1), 8);
-  const aspectRatioLabel = options.orientation === 'vertical' ? '9:16 (Dọc)' : '16:9 (Ngang)';
+  const aspectRatioLabel = options.orientation === 'vertical' ? (useBlurBg ? '9:16 (Dọc Nền Mờ)' : '9:16 (Dọc)') : '16:9 (Ngang)';
   const remotionSpecPath = writeRemotionPropsSpec({
     videoPath: masterPath,
     audioPath: options.voiceAudioPath,
@@ -1068,15 +1207,22 @@ export async function renderFinalVideos(options: {
     outPath: path.join(dir, `remotion_props_${stamp}.json`),
   });
 
-  // If no split requested or video shorter than splitSec, return master as Part 1/1
+  // If no split requested or video shorter than splitSec, append QR outro (if configured) and return Part 1/1
   if (!splitSec || masterDur <= splitSec + 3) {
+    let finalPath = masterPath;
+    if (qrPath && fs.existsSync(qrPath)) {
+      const withQr = path.join(dir, `final_qr_${options.targetPlatform}_${options.orientation}_${stamp}.mp4`);
+      if (await appendQrOutroIfPresent(ffmpeg, masterPath, qrPath, options.orientation, withQr)) {
+        finalPath = withQr;
+      }
+    }
     return [
       {
         partIndex: 1,
         totalParts: 1,
-        filePath: masterPath,
-        fileName: path.basename(masterPath),
-        durationSec: Math.round(masterDur),
+        filePath: finalPath,
+        fileName: path.basename(finalPath),
+        durationSec: Math.round((await probeDurationSec(finalPath)) || masterDur),
         orientation: options.orientation,
         aspectRatio: aspectRatioLabel,
         targetPlatform: options.targetPlatform,
@@ -1088,26 +1234,34 @@ export async function renderFinalVideos(options: {
     ];
   }
 
-  // Step B: Cut master video into multiple smaller clips snapped to PySceneDetect / FFmpeg scene boundaries
+  // Step B: Cut master video into multiple smaller clips snapped to PySceneDetect / FFmpeg scene boundaries (+ QR outro)
   const { cuts, engine: sceneEngine } = await detectSmartSceneCuts(masterPath, masterDur, splitSec, maxParts);
   const totalParts = Math.max(1, cuts.length - 1);
   const parts: IRenderedVideoPart[] = [];
   for (let i = 0; i < totalParts; i++) {
     const startSec = cuts[i];
     const segDur = Math.max(2, cuts[i + 1] - startSec);
+    const rawPartPath = path.join(dir, `raw_part${i + 1}of${totalParts}_${stamp}.mp4`);
     const partName = `part${i + 1}of${totalParts}_${options.targetPlatform}_${options.orientation}_${stamp}.mp4`;
     const partPath = path.join(dir, partName);
     await execFileAsync(
       ffmpeg,
-      ['-y', '-ss', String(startSec), '-i', masterPath, '-t', String(segDur), '-c', 'copy', '-movflags', '+faststart', partPath],
+      ['-y', '-ss', String(startSec), '-i', masterPath, '-t', String(segDur), '-c', 'copy', '-movflags', '+faststart', rawPartPath],
       { timeout: 60000 }
     );
-    if (fs.existsSync(partPath) && fs.statSync(partPath).size > 5000) {
-      const partDur = (await probeDurationSec(partPath)) || Math.round(segDur);
+    if (fs.existsSync(rawPartPath) && fs.statSync(rawPartPath).size > 5000) {
+      let finalPartPath = partPath;
+      const qrAdded = qrPath && fs.existsSync(qrPath) ? await appendQrOutroIfPresent(ffmpeg, rawPartPath, qrPath, options.orientation, partPath) : false;
+      if (qrAdded) {
+        try { fs.unlinkSync(rawPartPath); } catch { /* ignore */ }
+      } else {
+        fs.renameSync(rawPartPath, partPath);
+      }
+      const partDur = (await probeDurationSec(finalPartPath)) || Math.round(segDur);
       parts.push({
         partIndex: i + 1,
         totalParts,
-        filePath: partPath,
+        filePath: finalPartPath,
         fileName: partName,
         durationSec: Math.round(partDur),
         orientation: options.orientation,
