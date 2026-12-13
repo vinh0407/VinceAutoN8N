@@ -695,6 +695,11 @@ class AntigravityBotEngine {
     const chatKey = String(payload.chatId);
     const raw = String(payload.text || '').trim();
     const cbData = String(payload.callbackData || '').trim();
+    const chinaVideoToken = String(
+      globalWorkflowStore.getCredentials()?.CHINA_VIDEO_BOT_TOKEN || process.env.CHINA_VIDEO_BOT_TOKEN || ''
+    ).trim();
+    const isChinaVideoBot =
+      botToken.startsWith('9233303310:') || (Boolean(chinaVideoToken) && botToken === chinaVideoToken);
 
     const reply = async (text: string, inlineKeyboard?: Array<Array<{ text: string; callback_data?: string; url?: string }>>) => {
       const safeText = text.length > 3950 ? `${text.slice(0, 3920)}\n...(đã rút gọn)` : text;
@@ -740,6 +745,31 @@ class AntigravityBotEngine {
 
     const showMainMenu = async () => {
       const { data, session } = this.getOrCreateSession(chatKey);
+      if (isChinaVideoBot) {
+        const vidModelId: AIVideoModelId = data.activeVideoModelByChat?.[chatKey] || 'wan2.2';
+        const vidSpec = AI_VIDEO_MODELS[vidModelId] || AI_VIDEO_MODELS['wan2.2'];
+        await reply(
+          `🎬 CHINA VIDEO & AFFILIATE STUDIO (@ChinaVideo_bot)\n` +
+            `• Tải video KHÔNG LOGO: YouTube • Facebook • Douyin • TikTok • phimai.upco.vn\n` +
+            `• Quy trình: Tách âm thanh → Whisper STT → Dịch/Sửa → Lồng tiếng Việt (KorvaTTS / VieNeu-TTS) → Cắt nhiều clip (PySceneDetect) + Vietsub (Dọc 9:16 / Ngang 16:9)\n` +
+            `• Model Video AI: ${vidSpec.name}\n\n` +
+            `👉 Chọn chức năng bên dưới hoặc dán thẳng link video / link aff vào chat:`,
+          [
+            [
+              { text: '🛒 Gửi link aff', callback_data: 'ag:aff_link_mode' },
+              { text: '🎬 Link video', callback_data: 'ag:video_link_mode' },
+            ],
+            [
+              { text: '🎥 Tạo Video AI', callback_data: 'ag:studio_video' },
+              { text: '🎨 Tạo Ảnh AI', callback_data: 'ag:studio_image' },
+            ],
+            [
+              { text: '🎞️ Chọn Model Video (Wan2.2 / Hunyuan / LTX)', callback_data: 'ag:vid_models' },
+            ],
+          ]
+        );
+        return;
+      }
       const title = this.getHonorific(data, chatKey);
       const llm = this.resolveSelectedLLM(chatKey);
       await reply(
@@ -1888,6 +1918,10 @@ class AntigravityBotEngine {
         return true;
       }
       if (cmd === 'start') {
+        if (isChinaVideoBot) {
+          await showMainMenu();
+          return true;
+        }
         const data = this.readStore();
         if (!data.preferredTitleByChat?.[chatKey]) {
           await showTitleSetupPrompt(true);
@@ -1897,6 +1931,10 @@ class AntigravityBotEngine {
         return true;
       }
       if (cmd === 'setup' || cmd === 'xungho' || cmd === 'ten') {
+        if (isChinaVideoBot) {
+          await showMainMenu();
+          return true;
+        }
         if (arg) {
           const chosenTitle = arg.slice(0, 30);
           const data = this.readStore();
@@ -2202,6 +2240,28 @@ class AntigravityBotEngine {
 
     // 4. Free-form Vince AI Chat (with natural-language Image/Video AI routing, persistent memory & honorific)
     if (raw) {
+      if (isChinaVideoBot) {
+        if (/https?:\/\/[^\s]+/i.test(raw)) {
+          if (/(shopee|shp\.ee|lazada|s\.click)/i.test(raw)) {
+            await handleAffLinkSubmission(raw);
+          } else {
+            await handleVideoLinkDownload(raw);
+          }
+          return true;
+        }
+        const nlImg = raw.match(/^(?:(?:hãy\s+)?(?:tạo ảnh|vẽ ảnh|tạo hình)(?:\s+ai)?)\s+([\s\S]{3,})$/i);
+        if (nlImg) {
+          await runGenerateImage(nlImg[1]);
+          return true;
+        }
+        const nlVid = raw.match(/^(?:(?:hãy\s+)?(?:tạo video|làm video|tạo clip)(?:\s+ai|\s+veo|\s+flow)?)\s+([\s\S]{3,})$/i);
+        if (nlVid) {
+          await runGenerateVideo(nlVid[1]);
+          return true;
+        }
+        await showMainMenu();
+        return true;
+      }
       const nlImgMatch = raw.match(/^(?:(?:em\s+|vince\s+)?(?:hãy\s+)?(?:tạo ảnh|vẽ ảnh|tạo hình|vẽ giúp|tạo bức ảnh)(?:\s+ai)?(?:\s+cho\s+\S+)?)\s+([\s\S]{3,})$/i);
       if (nlImgMatch) {
         await runGenerateImage(nlImgMatch[1]);
