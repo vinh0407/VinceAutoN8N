@@ -1,10 +1,13 @@
 import dns from 'dns';
+import https from 'https';
 dns.setDefaultResultOrder('ipv4first');
 
 import dotenv from 'dotenv';
 dotenv.config();
 
 import axios from 'axios';
+// Force pure IPv4 on Render containers (prevents ENETUNREACH 2001:67c:... on Telegram API)
+axios.defaults.httpsAgent = new https.Agent({ family: 4, keepAlive: true });
 import { createServer } from './api/server.js';
 import { globalCronScheduler } from './scheduler/cron-manager.js';
 import { globalTelegramPoller } from './scheduler/telegram-poller.js';

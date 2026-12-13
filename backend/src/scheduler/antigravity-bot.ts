@@ -510,10 +510,10 @@ class AntigravityBotEngine {
   private getGitHubToken(): string {
     const creds = globalWorkflowStore.getCredentials() || {};
     return String(
-      creds.GITHUB_TOKEN ||
-        creds.GITHUB_BACKUP_TOKEN ||
-        process.env.GITHUB_TOKEN ||
+      process.env.GITHUB_TOKEN ||
         process.env.GITHUB_BACKUP_TOKEN ||
+        creds.GITHUB_TOKEN ||
+        creds.GITHUB_BACKUP_TOKEN ||
         ''
     ).trim();
   }

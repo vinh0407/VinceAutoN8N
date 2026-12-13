@@ -107,30 +107,26 @@ def download_video(url: str, out_mp4: Path) -> str:
         except Exception as e:
             print(f"[TikWM] fallback to yt-dlp: {e}")
 
-    # yt-dlp (YouTube, Facebook, TikTok, Douyin, phimai.upco.vn)
-    cmd = [
-        "yt-dlp",
-        "--no-playlist",
-        "--no-warnings",
-        "--no-check-certificates",
-        "--js-runtimes",
-        "node",
-        "--remote-components",
-        "ejs:github",
-        "-f",
-        "18/best[height<=480][ext=mp4]/bestvideo[height<=720]+bestaudio/best",
-        "--merge-output-format",
-        "mp4",
-        "-o",
-        str(out_mp4),
+    # yt-dlp multi-strategy (YouTube, Facebook, TikTok, Douyin, phimai.upco.vn)
+    attempts = [
+        # 1. Cookie-less iOS/Android client (often bypasses datacenter cookie mismatch)
+        (False, ["-4", "--no-playlist", "--no-warnings", "--no-check-certificates", "--extractor-args", "youtube:player_client=ios,android", "-f", "bestvideo[height<=480][ext=mp4]+bestaudio[ext=m4a]/best[height<=480]/best", "--merge-output-format", "mp4"]),
+        # 2. Cookie-based default with Node JS solver
+        (True, ["-4", "--no-playlist", "--no-warnings", "--no-check-certificates", "--js-runtimes", "node", "--remote-components", "ejs:github", "-f", "18/best[height<=480][ext=mp4]/bestvideo[height<=720]+bestaudio/best", "--merge-output-format", "mp4"]),
+        # 3. Cookie-based tv_simply/web_safari/mweb
+        (True, ["-4", "--no-playlist", "--no-warnings", "--no-check-certificates", "--js-runtimes", "node", "--remote-components", "ejs:github", "--extractor-args", "youtube:player_client=tv_simply,web_safari,mweb", "-f", "best[height<=720]/best", "--merge-output-format", "mp4"]),
     ]
-    if cookie_file:
-        cmd += ["--cookies", str(cookie_file)]
-    cmd.append(url)
-    res = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
-    if not out_mp4.exists() or out_mp4.stat().st_size < 10000:
-        raise RuntimeError(f"yt-dlp lỗi: {(res.stderr or res.stdout)[-400:]}")
-    return "Video Tiểu Vinh review"
+    last_err = ""
+    for use_ck, base_args in attempts:
+        cmd = ["yt-dlp"] + base_args + ["-o", str(out_mp4)]
+        if use_ck and cookie_file:
+            cmd += ["--cookies", str(cookie_file)]
+        cmd.append(url)
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+        if out_mp4.exists() and out_mp4.stat().st_size > 10000:
+            return "Video Tiểu Vinh review"
+        last_err = (res.stderr or res.stdout or "")[-400:]
+    raise RuntimeError(f"yt-dlp lỗi: {last_err}")
 
 
 def transcribe_and_localize(audio_mp3: Path) -> str:
@@ -275,11 +271,11 @@ def main():
         sub_f = f",subtitles='{escaped_srt}':force_style='Fontsize=20,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,Outline=2,Alignment=2,MarginV=55'"
 
         if is_vert:
-            fc = f"[0:v]split=2[bg][fg];[bg]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},boxblur=20:5[bgb];[fg]scale={w}:-2:force_original_aspect_ratio=decrease[fgs];[bgb][fgs]overlay=(W-w)/2:(H-h)/2,setsar=1{sub_f}[vout]"
-            cmd = ["ffmpeg", "-y", "-i", str(src_mp4), "-i", str(voice_mp3), "-filter_complex", fc, "-map", "[vout]", "-map", "1:a:0", "-shortest", "-c:v", "libx264", "-preset", "veryfast", "-crf", "24", "-c:a", "aac", "-b:a", "128k", str(master_mp4)]
+            fc = f"[0:v]fps=24,split=2[bg][fg];[bg]scale=180:320:force_original_aspect_ratio=increase,crop=180:320,boxblur=4:1,scale={w}:{h}:flags=bilinear[bgb];[fg]scale={w}:-2:force_original_aspect_ratio=decrease[fgs];[bgb][fgs]overlay=(W-w)/2:(H-h)/2,setsar=1{sub_f}[vout]"
+            cmd = ["ffmpeg", "-y", "-loglevel", "error", "-i", str(src_mp4), "-i", str(voice_mp3), "-filter_complex", fc, "-map", "[vout]", "-map", "1:a:0", "-shortest", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "26", "-c:a", "aac", "-b:a", "128k", str(master_mp4)]
         else:
-            vf = f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},setsar=1{sub_f}"
-            cmd = ["ffmpeg", "-y", "-i", str(src_mp4), "-i", str(voice_mp3), "-vf", vf, "-map", "0:v:0", "-map", "1:a:0", "-shortest", "-c:v", "libx264", "-preset", "veryfast", "-crf", "24", "-c:a", "aac", "-b:a", "128k", str(master_mp4)]
+            vf = f"fps=24,scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},setsar=1{sub_f}"
+            cmd = ["ffmpeg", "-y", "-loglevel", "error", "-i", str(src_mp4), "-i", str(voice_mp3), "-vf", vf, "-map", "0:v:0", "-map", "1:a:0", "-shortest", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "26", "-c:a", "aac", "-b:a", "128k", str(master_mp4)]
         subprocess.run(cmd, check=True)
 
         # Build 3s QR outro if QR exists
