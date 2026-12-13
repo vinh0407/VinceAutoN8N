@@ -142,16 +142,25 @@ class SocialPublishScheduler {
 
   private async publishToFacebookPage(job: IScheduledVideoPost): Promise<{ ok: boolean; postUrl?: string; error?: string }> {
     const creds = globalWorkflowStore.getCredentials() || {};
-    const tieuVinhAcc = globalAccountsStore.getDefaultByPlatform('facebook');
-    const pageId = String(
-      creds.FACEBOOK_TIEU_VINH_PAGE_ID || process.env.FACEBOOK_TIEU_VINH_PAGE_ID || tieuVinhAcc?.identifier || '1357489464122442'
+    const targetPageId = String(
+      creds.FACEBOOK_TIEU_VINH_PAGE_ID || process.env.FACEBOOK_TIEU_VINH_PAGE_ID || '1357489464122442'
     ).trim();
+    // Look up "Tiểu Vinh review" (1357489464122442) specifically — NEVER fall back to another page like Loài mèo gắn link!
+    const tieuVinhAcc =
+      globalAccountsStore.findByPlatformAndIdentifier('facebook', targetPageId) ||
+      globalAccountsStore.findByPlatformAndIdentifier('facebook', 'tiểu vinh');
+    const pageId = String(tieuVinhAcc?.identifier || targetPageId).trim();
     const pageToken = String(
       creds.FACEBOOK_TIEU_VINH_TOKEN || process.env.FACEBOOK_TIEU_VINH_TOKEN || tieuVinhAcc?.token || ''
     ).trim();
 
     if (!pageToken || !fs.existsSync(job.videoPath)) {
-      return { ok: false, error: !pageToken ? 'Chưa có Facebook Page Access Token cho Tiểu Vinh review' : 'Không tìm thấy file video' };
+      return {
+        ok: false,
+        error: !pageToken
+          ? 'Chưa có Facebook Page Access Token cho Tiểu Vinh review (1357489464122442)'
+          : `Không tìm thấy file video: ${path.basename(job.videoPath)}`,
+      };
     }
 
     try {
@@ -162,7 +171,9 @@ class SocialPublishScheduler {
       form.append('source', new Blob([fs.readFileSync(job.videoPath)], { type: 'video/mp4' }), path.basename(job.videoPath));
 
       const uploadRes = await axios.post(`https://graph-video.facebook.com/v20.0/${pageId}/videos`, form, {
-        timeout: 180000,
+        timeout: 300000,
+        maxBodyLength: Infinity,
+        maxContentLength: Infinity,
       });
       const videoId = String(uploadRes.data?.id || '');
       if (!videoId) return { ok: false, error: 'Facebook không trả về Video ID' };
@@ -262,8 +273,9 @@ class SocialPublishScheduler {
         }
 
         // Send ready-to-publish notification with exact caption (#xuhuong #ai) & 5 Aff links comment
+        const errNote = job.error ? `\n⚠️ Lý do chưa đăng tự động được: ${job.error}\n` : '';
         const msg =
-          `⏰ ĐẾN GIỜ ĐĂNG **${job.platform.toUpperCase()}** — **${job.title} — Phần ${job.partIndex}/${job.totalParts}**!\n\n` +
+          `⏰ ĐẾN GIỜ ĐĂNG **${job.platform.toUpperCase()}** — **${job.title} — Phần ${job.partIndex}/${job.totalParts}**!\n${errNote}\n` +
           `📝 Caption:\n${job.caption}` +
           (job.commentText ? `\n\n💬 Bình luận 5 link bán hàng:\n${job.commentText}` : '') +
           `\n\n📊 Google Sheet: ${job.loggedToSheet ? '✅ Đã cập nhật' : '—'} | 🗑️ Drive: ${job.deletedFromDrive ? '✅ Đã dọn' : '—'}`;

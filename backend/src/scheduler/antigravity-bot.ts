@@ -5,7 +5,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { globalWorkflowStore } from '../storage/store.js';
 import { globalCloudBackup } from '../storage/cloud-backup.js';
 import { globalMMOVault } from '../storage/mmo-vault.js';
-import { globalSocialPublisher } from './social-publisher.js';
+import { globalSocialPublisher, PublishPlatform } from './social-publisher.js';
 import { globalAIRouter } from '../ai/router.js';
 import { extractDocumentOrOCR } from '../utils/doc-ocr-parser.js';
 import {
@@ -168,6 +168,7 @@ export interface IVideoPipelineState {
   ttsVoice: string;
   lastRenderedParts?: Array<{ partIndex: number; totalParts: number; filePath: string; fileName?: string; driveFileId?: string; driveFileUrl?: string }>;
   approved?: boolean;
+  selectedPlatforms?: PublishPlatform[];
   updatedAt: number;
 }
 
@@ -838,7 +839,11 @@ class AntigravityBotEngine {
         form.append('chat_id', String(payload.chatId));
         form.append('caption', caption.slice(0, 1000));
         form.append(field, new Blob([buf], { type: mime }), path.basename(filePath));
-        await axios.post(`https://api.telegram.org/bot${botToken}/${method}`, form, { timeout: 120000 });
+        await axios.post(`https://api.telegram.org/bot${botToken}/${method}`, form, {
+          timeout: 180000,
+          maxBodyLength: Infinity,
+          maxContentLength: Infinity,
+        });
         return true;
       } catch (err: any) {
         await reply(`⚠️ Chưa gửi được file lên Telegram (${err?.message || 'timeout'}), nhưng file đã xử lý xong tại \`${path.basename(filePath)}\`.`);
@@ -851,50 +856,91 @@ class AntigravityBotEngine {
       const mins = Math.floor(totalSec / 60);
       const secs = totalSec % 60;
       const durText = mins > 0 ? `${mins} phút ${secs} giây` : `${secs} giây`;
+      const est = (sec: number) => Math.max(1, Math.ceil(Math.max(1, totalSec) / sec));
       await reply(
         `${headerNote ? `${headerNote}\n\n` : ''}` +
-          `⏱️ **BƯỚC 1 — CHỌN THỜI LƯỢNG MUỐN LÀM**\n` +
-          `• Video: ${st.title.slice(0, 90)}\n` +
-          `• Tổng độ dài gốc: **${durText}**\n\n` +
-          `👉 Bạn muốn làm **bao nhiêu phút** của video này? (Nếu làm hết toàn bộ video thì bấm **🎬 Làm FULL** để chọn tiếp thông số!)`,
+          `⏱️ **BƯỚC 1 — CHỌN ĐỘ DÀI MỖI VIDEO ĐỂ TÁCH TỪ VIDEO LỚN**\n` +
+          `• Video gốc: ${st.title.slice(0, 90)}\n` +
+          `• Tổng độ dài: **${durText}**\n\n` +
+          `👉 Chọn **số phút mỗi phần** (VD: video 30 phút chọn **5 phút** → tách liên tiếp thành **6 video × 5 phút**, gửi hết cả 6 video cho bạn xem rồi mới hiện nút **✅ Duyệt**!).\n` +
+          `Hoặc chọn **🎬 Làm FULL** để giữ nguyên 1 video & chọn thông số:`,
         [
-          [{ text: `🎬 Làm FULL toàn bộ video (${durText})`, callback_data: 'ag:vp_dur:full' }],
+          [{ text: `🎬 Làm FULL (1 video nguyên bản • ${durText})`, callback_data: 'ag:vp_dur:full' }],
           [
-            { text: '⏱️ 3 phút', callback_data: 'ag:vp_dur:180' },
-            { text: '⏱️ 5 phút', callback_data: 'ag:vp_dur:300' },
-            { text: '⏱️ 10 phút', callback_data: 'ag:vp_dur:600' },
+            { text: `⏱️ 2p/video (→ ${est(120)} video)`, callback_data: 'ag:vp_dur:120' },
+            { text: `⏱️ 3p/video (→ ${est(180)} video)`, callback_data: 'ag:vp_dur:180' },
           ],
-          [{ text: '✏️ Tự nhập số phút muốn làm', callback_data: 'ag:vp_dur:custom' }],
+          [
+            { text: `⏱️ 5p/video (→ ${est(300)} video)`, callback_data: 'ag:vp_dur:300' },
+            { text: `⏱️ 10p/video (→ ${est(600)} video)`, callback_data: 'ag:vp_dur:600' },
+          ],
+          [{ text: '✏️ Tự nhập số phút/video', callback_data: 'ag:vp_dur:custom' }],
+        ]
+      );
+    };
+
+    const showApprovalPublishBoard = async (st: IVideoPipelineState, headerNote?: string) => {
+      const parts = st.lastRenderedParts || [];
+      const plats: PublishPlatform[] = st.selectedPlatforms && st.selectedPlatforms.length > 0 ? st.selectedPlatforms : ['facebook', 'tiktok', 'youtube'];
+      st.selectedPlatforms = plats;
+      const hasFb = plats.includes('facebook');
+      const hasTt = plats.includes('tiktok');
+      const hasYt = plats.includes('youtube');
+      const driveFolderUrl = getChinaVideoDriveConfig().editedFolderUrl || getChinaVideoDriveConfig().rootFolderUrl;
+      const driveLinks = parts
+        .filter((p) => p.driveFileUrl)
+        .map((p) => `• Phần ${p.partIndex}/${p.totalParts}: ${p.driveFileUrl}`);
+      const chosenNames = [
+        hasFb ? 'Facebook (Tiểu Vinh review)' : '',
+        hasTt ? 'TikTok (@ct.na.ma)' : '',
+        hasYt ? 'YouTube (Thế Vinh)' : '',
+      ].filter(Boolean);
+      await reply(
+        `${headerNote ? `${headerNote}\n\n` : ''}` +
+          `☁️ **ĐÃ DUYỆT & UP ${parts.length}/${parts.length} VIDEO LÊN GOOGLE DRIVE (Video_Da_Chinh_Sua)**\n` +
+          `• Video: **${st.title}** (${parts.length} phần)\n` +
+          (driveLinks.length > 0 ? `${driveLinks.join('\n')}\n\n` : `• Thư mục Drive: ${driveFolderUrl}\n\n`) +
+          `📱 **Chọn các nền tảng muốn đăng** (chạm để bật/tắt):\n` +
+          `• Đang chọn: **${chosenNames.length > 0 ? chosenNames.join(' + ') : 'Chưa chọn kênh nào'}**\n\n` +
+          `👉 Bấm **🚀 Đăng Video 1/${parts.length} NGAY** để đăng ngay Phần 1 lên các nền tảng đã chọn, các phần sau tự hẹn giờ **+2 tiếng/phần** (đăng xong tự xóa Drive & ghi Google Sheet)!`,
+        [
+          [
+            { text: `${hasFb ? '✅' : '⬜'} Facebook`, callback_data: 'ag:vp_plat:facebook' },
+            { text: `${hasTt ? '✅' : '⬜'} TikTok`, callback_data: 'ag:vp_plat:tiktok' },
+            { text: `${hasYt ? '✅' : '⬜'} YouTube`, callback_data: 'ag:vp_plat:youtube' },
+          ],
+          [{ text: `🚀 Đăng Video 1/${parts.length} NGAY & Hẹn giờ (+2h/phần)`, callback_data: 'ag:vp_schedule_2h' }],
+          [{ text: '☁️ Mở Drive Video_Da_Chinh_Sua', url: driveFolderUrl }],
         ]
       );
     };
 
     const showVideoPipelineBoard = async (st: IVideoPipelineState, headerNote?: string) => {
+      const totalSec = Math.round(st.durationSec || 0);
+      const estParts = st.splitSeconds > 0 ? Math.max(1, Math.ceil(Math.max(1, totalSec) / st.splitSeconds)) : 1;
       const splitLabel =
         st.splitSeconds >= 60
-          ? `${(st.splitSeconds / 60).toFixed(st.splitSeconds % 60 === 0 ? 0 : 1)} phút/clip`
+          ? `${(st.splitSeconds / 60).toFixed(st.splitSeconds % 60 === 0 ? 0 : 1)}p/video (${estParts} video)`
           : st.splitSeconds > 0
-            ? `${st.splitSeconds}s/clip`
-            : 'Giữ nguyên 1 clip';
-      const durChoiceLabel = st.maxSourceSeconds > 0 ? `${Math.round(st.maxSourceSeconds / 60)} phút đầu` : 'FULL toàn bộ video';
+            ? `${st.splitSeconds}s/video (${estParts} video)`
+            : 'FULL (1 video)';
       const subLabel = st.addVietsub ? 'BẬT' : 'TẮT';
       const blurLabel = st.blurBackground ? 'Nền mờ' : 'Full 9:16';
       const qrLabel = fs.existsSync(getQrDonatePath()) ? '✅ Có QR cuối video' : '⬜ Chưa cài QR';
       const statusText =
         `${headerNote ? `${headerNote}\n\n` : ''}` +
         `⚙️ **THÔNG SỐ LÀM VIDEO (TIỂU VINH REVIEW)**\n` +
-        `• Nguồn: ${st.platform.toUpperCase()} (${Math.round(st.durationSec || 0)}s) • **Làm: ${durChoiceLabel}**\n` +
+        `• Nguồn: ${st.platform.toUpperCase()} (${Math.floor(totalSec / 60)}p${totalSec % 60}s) → **${splitLabel}**\n` +
         `• Tiêu đề: ${st.title.slice(0, 90)}\n` +
-        `• Cắt mỗi phần: **${splitLabel}** | Vietsub: **${subLabel}** | TikTok: **${blurLabel}**\n` +
+        `• Vietsub: **${subLabel}** | Khung TikTok: **${blurLabel}**\n` +
         `• Giọng AI: **${st.ttsVoice === 'random' ? '🎲 Random 1 giọng bất kỳ' : st.ttsVoice}** | ${qrLabel}\n\n` +
-        `👉 Chỉnh thông số bên dưới (nếu cần) rồi bấm nút **Chạy**:`;
+        `👉 Chỉnh thông số bên dưới (nếu cần) rồi bấm nút **Chạy** (sẽ gửi đủ **${estParts}/${estParts} video** cho bạn xem trước khi hiện nút **✅ Duyệt**):`;
       await reply(statusText, [
         [
-          { text: `⏱️ Thời lượng: ${durChoiceLabel}`, callback_data: 'ag:vp_dur_menu' },
-          { text: `✂️ Mỗi phần: ${splitLabel}`, callback_data: 'ag:vp_split' },
+          { text: `⏱️ Chia phần: ${splitLabel}`, callback_data: 'ag:vp_dur_menu' },
+          { text: `🎙️ Giọng: ${st.ttsVoice === 'random' ? '🎲 Random' : st.ttsVoice}`, callback_data: 'ag:vp_voice_menu' },
         ],
         [
-          { text: `🎙️ Giọng: ${st.ttsVoice === 'random' ? '🎲 Random' : st.ttsVoice}`, callback_data: 'ag:vp_voice_menu' },
           { text: `🇻🇳 Vietsub: ${subLabel}`, callback_data: 'ag:vp_sub' },
           { text: `🌫️ ${blurLabel}`, callback_data: 'ag:vp_blur' },
         ],
@@ -910,9 +956,6 @@ class AntigravityBotEngine {
           { text: '🎵 Tách âm thanh', callback_data: 'ag:vp_audio' },
           { text: '📝 Xem văn bản', callback_data: 'ag:vp_stt' },
           { text: '✏️ Tự sửa', callback_data: 'ag:vp_manual_edit' },
-        ],
-        [
-          { text: '⏰ Hẹn giờ đăng mỗi 2 tiếng (TikTok+FB+YT)', callback_data: 'ag:vp_schedule_2h' },
         ],
         [
           { text: '💳 Cài Mã QR', callback_data: 'ag:qr_upload_mode' },
@@ -1726,7 +1769,7 @@ class AntigravityBotEngine {
         );
         return true;
       }
-      if (action === 'vp_dur' || action === 'vp_dur_menu' || action === 'vp_approve' || action === 'vp_reject' || action === 'vp_audio' || action === 'vp_stt' || action === 'vp_ai_edit' || action === 'vp_manual_edit' || action === 'vp_tts' || action === 'vp_voice_menu' || action === 'vp_set_voice' || action === 'vp_split' || action === 'vp_sub' || action === 'vp_blur' || action === 'vp_schedule_2h' || action === 'vp_render' || action === 'vp_full' || action === 'vp_podcast') {
+      if (action === 'vp_dur' || action === 'vp_dur_menu' || action === 'vp_approve' || action === 'vp_reject' || action === 'vp_plat' || action === 'vp_audio' || action === 'vp_stt' || action === 'vp_ai_edit' || action === 'vp_manual_edit' || action === 'vp_tts' || action === 'vp_voice_menu' || action === 'vp_set_voice' || action === 'vp_split' || action === 'vp_sub' || action === 'vp_blur' || action === 'vp_schedule_2h' || action === 'vp_render' || action === 'vp_full' || action === 'vp_podcast') {
         const title = this.getHonorific(this.readStore(), chatKey);
         const st = this.videoPipelineByChat.get(chatKey);
         if (!st || !fs.existsSync(st.videoPath)) {
@@ -1746,17 +1789,22 @@ class AntigravityBotEngine {
         if (action === 'vp_dur') {
           if (val === 'custom') {
             this.pendingInput.set(chatKey, { type: 'vp_custom_minutes', expiresAt: Date.now() + 10 * 60 * 1000 });
-            await answerCb('Nhập số phút muốn làm');
-            await reply('✏️ Nhập **số phút** bạn muốn làm (VD: `2`, `5`, `15` — hoặc gõ `full` để làm toàn bộ video):');
+            await answerCb('Nhập số phút mỗi video');
+            await reply('✏️ Nhập **số phút cho mỗi video** (VD: `5` → video 30p sẽ tách thành **6 video × 5p**, hoặc gõ `full` để giữ 1 video nguyên bản):');
             return true;
           }
-          st.maxSourceSeconds = val === 'full' ? 0 : Math.max(60, Number(val) || 0);
+          st.maxSourceSeconds = 0; // Always process the ENTIRE video!
+          st.splitSeconds = val === 'full' ? 0 : Math.max(60, Number(val) || 300);
           st.updatedAt = Date.now();
-          const chosenLabel = st.maxSourceSeconds > 0 ? `${Math.round(st.maxSourceSeconds / 60)} phút đầu` : 'FULL toàn bộ video';
+          const estCount = st.splitSeconds > 0 ? Math.max(1, Math.ceil(Math.max(1, st.durationSec || 60) / st.splitSeconds)) : 1;
+          const chosenLabel =
+            st.splitSeconds > 0
+              ? `Cắt toàn bộ thành ${estCount} video × ${Math.round(st.splitSeconds / 60)} phút`
+              : 'FULL (1 video nguyên bản)';
           await answerCb(`Đã chọn: ${chosenLabel}`);
           await showVideoPipelineBoard(
             st,
-            `✅ Bước 1: Đã chọn làm **${chosenLabel}**!\n⚙️ **BƯỚC 2:** Hãy chọn thông số muốn làm (độ dài mỗi phần, giọng đọc, Vietsub, nền mờ) rồi bấm chạy bên dưới:`
+            `✅ Bước 1: **${chosenLabel}**!\n⚙️ **BƯỚC 2:** Chọn thông số (giọng đọc, Vietsub, nền mờ) rồi bấm chạy — bot sẽ gửi hết **${estCount}/${estCount} video** cho bạn xem rồi mới hiện nút **✅ Duyệt**:`
           );
           return true;
         }
@@ -1835,18 +1883,28 @@ class AntigravityBotEngine {
             }
           }
           st.approved = true;
+          if (!st.selectedPlatforms || st.selectedPlatforms.length === 0) {
+            st.selectedPlatforms = ['facebook', 'tiktok', 'youtube'];
+          }
           st.updatedAt = Date.now();
-          const driveFolderUrl = getChinaVideoDriveConfig().editedFolderUrl || getChinaVideoDriveConfig().rootFolderUrl;
-          await reply(
-            `☁️ **ĐÃ DUYỆT & ĐƯA LÊN GOOGLE DRIVE (Video_Da_Chinh_Sua)**\n` +
-              `• Video: **${st.title}** (${parts.length} phần)\n` +
-              (driveLinks.length > 0 ? `${driveLinks.join('\n')}\n\n` : `• Thư mục Drive: ${driveFolderUrl}\n\n`) +
-              `👉 Bấm nút bên dưới để **đăng Phần 1 liền ngay lập tức**, các phần tiếp theo tự động đăng **cách nhau 2 tiếng** (đăng xong phần nào tự xóa khỏi Drive & cập nhật Google Sheet kèm link video + 5 link Aff)!`,
-            [
-              [{ text: '⏰ Hẹn giờ đăng ngay (Phần 1 liền • +2h/phần)', callback_data: 'ag:vp_schedule_2h' }],
-              [{ text: '☁️ Mở Drive Video_Da_Chinh_Sua', url: driveFolderUrl }],
-            ]
-          );
+          await showApprovalPublishBoard(st);
+          return true;
+        }
+
+        if (action === 'vp_plat') {
+          const targetPlat = val as PublishPlatform;
+          if (['facebook', 'tiktok', 'youtube'].includes(targetPlat)) {
+            const cur = new Set<PublishPlatform>(st.selectedPlatforms && st.selectedPlatforms.length > 0 ? st.selectedPlatforms : ['facebook', 'tiktok', 'youtube']);
+            if (cur.has(targetPlat)) {
+              cur.delete(targetPlat);
+            } else {
+              cur.add(targetPlat);
+            }
+            st.selectedPlatforms = Array.from(cur);
+            st.updatedAt = Date.now();
+            await answerCb(`Đã ${cur.has(targetPlat) ? 'BẬT' : 'TẮT'} ${targetPlat.toUpperCase()}`);
+            await showApprovalPublishBoard(st, `🔄 Đã cập nhật kênh đăng: **${st.selectedPlatforms.map((p) => p.toUpperCase()).join(' + ') || 'Chưa chọn'}**`);
+          }
           return true;
         }
 
@@ -1870,23 +1928,32 @@ class AntigravityBotEngine {
             st.lastRenderedParts && st.lastRenderedParts.length > 0
               ? st.lastRenderedParts
               : [{ partIndex: 1, totalParts: 1, filePath: st.videoPath }];
+          const chosenPlatforms: PublishPlatform[] =
+            st.selectedPlatforms && st.selectedPlatforms.length > 0 ? st.selectedPlatforms : ['facebook', 'tiktok', 'youtube'];
+          if (chosenPlatforms.length === 0) {
+            await answerCb('Hãy chọn ít nhất 1 nền tảng!');
+            await showApprovalPublishBoard(st, '⚠️ Hãy bật ít nhất 1 nền tảng (Facebook / TikTok / YouTube) trước khi đăng!');
+            return true;
+          }
           const scheduled = globalSocialPublisher.schedulePartsEvery2Hours({
             chatId: chatKey,
             botToken,
             title: st.title,
             parts: partsToSchedule,
-            platforms: ['tiktok', 'facebook', 'youtube'],
+            platforms: chosenPlatforms,
             intervalHours: 2,
           });
           const affInfo = globalSocialPublisher.buildFiveAffLinksComment();
+          const stride = chosenPlatforms.length;
           const lines = partsToSchedule.map((p, idx) => {
-            const job = scheduled[idx * 3];
+            const job = scheduled[idx * stride];
             const when = idx === 0 ? 'ĐĂNG NGAY LẬP TỨC' : job ? this.formatVNTime(job.scheduledAt) : `+${idx * 2}h`;
             return `• **${st.title.slice(0, 45)} — Phần ${p.partIndex}/${p.totalParts}**: ⏰ ${when}`;
           });
-          await answerCb(`Đang đăng Phần 1 liền & hẹn giờ ${partsToSchedule.length} phần!`);
+          await answerCb(`Đang đăng Phần 1/${partsToSchedule.length} liền!`);
           await reply(
-            `🚀 **ĐÃ KÍCH HOẠT LỊCH ĐĂNG TỰ ĐỘNG (PHẦN 1 ĐĂNG LIỀN • CÁCH NHAU 2 TIẾNG)!**\n\n` +
+            `🚀 **ĐÃ KÍCH HOẠT ĐĂNG VIDEO 1/${partsToSchedule.length} NGAY & HẸN GIỜ (+2H/PHẦN)!**\n` +
+              `📱 Nền tảng đã chọn: **${chosenPlatforms.map((p) => p.toUpperCase()).join(' + ')}**\n\n` +
               `${lines.join('\n')}\n\n` +
               `✅ Video nào đăng xong sẽ **tự xóa khỏi Drive** & **cập nhật Google Sheet** kèm link video + ${affInfo.count} link Aff!\n` +
               `🏷️ Hashtag TikTok: \`#xuhuong #ai #tieuvinhreview\`\n` +
@@ -2044,16 +2111,18 @@ class AntigravityBotEngine {
           const isPodcastMode = action === 'vp_podcast';
           const orientation: VideoOrientation = val === 'horizontal' ? 'horizontal' : 'vertical';
           const targetPlatform: VideoTargetPlatform = orientation === 'vertical' ? 'tiktok' : 'youtube';
-          const chapterSec = st.splitSeconds >= 45 ? st.splitSeconds : 150; // default 150s = 2.5 minutes per part!
-          const estParts = Math.max(1, Math.ceil((st.durationSec || 60) / chapterSec));
-          await answerCb(isPodcastMode ? 'Đang tạo chuỗi Video Podcast...' : 'Đang chạy trọn gói toàn bộ video...');
+          const chapterSec = st.splitSeconds === 0 ? 0 : Math.max(45, st.splitSeconds || 150);
+          const estParts = chapterSec === 0 ? 1 : Math.max(1, Math.ceil((st.durationSec || 60) / chapterSec));
+          const partLenText = chapterSec === 0 ? 'FULL nguyên bản' : `mỗi video ~${(chapterSec / 60).toFixed(chapterSec % 60 === 0 ? 0 : 1)} phút`;
+          await answerCb(isPodcastMode ? `Đang tạo ${estParts} video Podcast...` : `Đang cắt & làm ${estParts} video...`);
           await reply(
-            `${isPodcastMode ? '🎧' : '⚡'} Bắt đầu xử lý **TOÀN BỘ VIDEO** (${Math.round(st.durationSec || 0)}s → dự kiến **${estParts} phần**, mỗi phần ~${(chapterSec / 60).toFixed(1)} phút):\n` +
-              `• Nhận diện giọng nói: Whisper Large V3 Turbo (tự chia nhỏ 75s không lỗi)\n` +
+            `${isPodcastMode ? '🎧' : '⚡'} Bắt đầu xử lý **TOÀN BỘ VIDEO** (${Math.round(st.durationSec || 0)}s → **${estParts} video**, ${partLenText}):\n` +
+              `• Cắt liên tiếp từ đầu đến hết video gốc (0:00 → hết)\n` +
+              `• Nhận diện giọng nói: Whisper Large V3 Turbo (tự chia nhỏ 75s)\n` +
               `• Lọc & đổi credit cũ → **Tiểu Vinh review** (hoặc dịch tiếng nước ngoài)\n` +
               `• Giọng đọc: **${st.ttsVoice === 'random' ? '🎲 Random 1 giọng AI bất kỳ' : st.ttsVoice}**\n` +
               `• Hình nền: ${isPodcastMode ? 'Nền YouTube không tiếng (2YH1dJ5F_Bk)' : 'Video gốc'} • ${orientation === 'vertical' ? 'Dọc 9:16 (Nền mờ)' : 'Ngang 16:9'} + Vietsub + Mã QR\n\n` +
-              `⏳ Xong phần nào em sẽ gửi thẳng lên đây ngay phần đó cho đến hết video!`
+              `⏳ Em sẽ gửi đủ **cả ${estParts}/${estParts} video** cho bạn xem trước, xong hết mới hiện nút **✅ Duyệt**!`
           );
           try {
             const affComment = globalSocialPublisher.buildFiveAffLinksComment();
@@ -2148,17 +2217,22 @@ class AntigravityBotEngine {
       if (pending.type === 'vp_custom_minutes') {
         const st = this.videoPipelineByChat.get(chatKey);
         if (st) {
+          st.maxSourceSeconds = 0; // Always process full video sequentially
           if (/^full$/i.test(raw.trim())) {
-            st.maxSourceSeconds = 0;
+            st.splitSeconds = 0;
           } else {
             const mins = parseFloat(raw.replace(',', '.'));
-            st.maxSourceSeconds = !Number.isNaN(mins) && mins > 0 ? Math.round(mins * 60) : 0;
+            st.splitSeconds = !Number.isNaN(mins) && mins > 0 ? Math.max(60, Math.round(mins * 60)) : 300;
           }
           st.updatedAt = Date.now();
-          const chosenLabel = st.maxSourceSeconds > 0 ? `${(st.maxSourceSeconds / 60).toFixed(st.maxSourceSeconds % 60 === 0 ? 0 : 1)} phút đầu` : 'FULL toàn bộ video';
+          const estCount = st.splitSeconds > 0 ? Math.max(1, Math.ceil(Math.max(1, st.durationSec || 60) / st.splitSeconds)) : 1;
+          const chosenLabel =
+            st.splitSeconds > 0
+              ? `Cắt toàn bộ thành ${estCount} video × ${(st.splitSeconds / 60).toFixed(st.splitSeconds % 60 === 0 ? 0 : 1)} phút`
+              : 'FULL (1 video nguyên bản)';
           await showVideoPipelineBoard(
             st,
-            `✅ Bước 1: Đã chọn làm **${chosenLabel}**!\n⚙️ **BƯỚC 2:** Hãy chọn thông số muốn làm rồi bấm nút chạy bên dưới:`
+            `✅ Bước 1: **${chosenLabel}**!\n⚙️ **BƯỚC 2:** Chọn thông số rồi bấm chạy — bot sẽ gửi hết **${estCount}/${estCount} video** cho bạn xem rồi mới hiện nút **✅ Duyệt**:`
           );
         }
         return true;

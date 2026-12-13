@@ -1450,8 +1450,12 @@ export async function processFullVideoInChapters(options: {
     options.maxSourceSeconds && options.maxSourceSeconds > 0
       ? Math.min(rawTotalSec, options.maxSourceSeconds)
       : rawTotalSec;
-  const chapterSec = Math.max(45, Number(options.chapterSeconds || 150)); // default 150s = 2m30s
-  const totalChapters = Math.max(1, Math.ceil(totalDurationSec / chapterSec));
+  // chapterSeconds === 0 means keep FULL video as 1 single video; >0 means split ENTIRE video into N parts of chapterSeconds each (e.g. 30m / 5m = 6 videos)
+  const chapterSec =
+    options.chapterSeconds === 0
+      ? Math.max(45, Math.ceil(totalDurationSec))
+      : Math.max(45, Number(options.chapterSeconds || 150));
+  const totalChapters = options.chapterSeconds === 0 ? 1 : Math.max(1, Math.ceil(totalDurationSec / chapterSec));
 
   // Pick 1 random voice for the entire video if 'random' or unset
   const chosenVoiceObj =

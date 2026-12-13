@@ -175,7 +175,13 @@ export class TelegramPollingManager {
       }
       const state: PollerState = { token, workflowIds, offset: 0, running: true };
       this.pollers.set(token, state);
-      this.loop(state).catch((err) => console.error('[TelegramPoller] loop crashed:', err?.message));
+      // Clear any stale Render webhook before long-polling so local PC bot receives updates reliably
+      axios
+        .post(`https://api.telegram.org/bot${token}/deleteWebhook`, { drop_pending_updates: false }, { timeout: 10000 })
+        .catch(() => undefined)
+        .finally(() => {
+          this.loop(state).catch((err) => console.error('[TelegramPoller] loop crashed:', err?.message));
+        });
     }
   }
 

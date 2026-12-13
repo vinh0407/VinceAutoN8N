@@ -153,6 +153,17 @@ class AccountsStore {
     return list.find((a) => a.isDefault) || list[0];
   }
 
+  findByPlatformAndIdentifier(platform: AccountPlatform, identifierOrKeyword: string): IConnectedAccount | undefined {
+    const q = identifierOrKeyword.trim().toLowerCase();
+    if (!q) return this.getDefaultByPlatform(platform);
+    const list = this.readAll().filter((a) => a.platform === platform);
+    return (
+      list.find((a) => a.identifier.toLowerCase() === q) ||
+      list.find((a) => a.label.toLowerCase().includes(q)) ||
+      list.find((a) => (a.resources || []).some((r) => r.id.toLowerCase() === q || r.name.toLowerCase().includes(q)))
+    );
+  }
+
   remove(id: string): boolean {
     const list = this.readAll();
     const next = list.filter((a) => a.id !== id);
