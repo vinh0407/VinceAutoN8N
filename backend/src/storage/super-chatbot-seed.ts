@@ -131,13 +131,13 @@ export function createAffVideoProductionWorkflow(): IWorkflow {
     nodes: [
       {
         id: 'vp_1_trigger',
-        name: 'Telegram Bot Vince (Menu: Gửi link aff | Link video)',
+        name: 'Telegram Bot @ChinaVideo_bot (Menu: Gửi link aff | Link video)',
         type: 'trigger.appEvent',
         position: [60, 260],
         parameters: {
           app: 'telegram',
           event: 'message',
-          botToken: '{{ $env.ANTIGRAVITY_BOT_TOKEN || $env.MMO_ADMIN_TELEGRAM_BOT_TOKEN || $env.TELEGRAM_BOT_TOKEN }}',
+          botToken: '{{ $env.CHINA_VIDEO_BOT_TOKEN || $env.ANTIGRAVITY_BOT_TOKEN || $env.MMO_ADMIN_TELEGRAM_BOT_TOKEN || $env.TELEGRAM_BOT_TOKEN }}',
           buttons: ['Gửi link aff', 'Link video'],
         },
       },
@@ -231,11 +231,11 @@ return { ...$json, branch: 'video', videoUrl: url, watermarkFree: true };`,
       },
       {
         id: 'vp_8b_export',
-        name: '📤 Xuất Video (YT/FB/Douyin/TikTok • Ngang 16:9 / Dọc 9:16) → Telegram',
+        name: '📤 Xuất Video (YT/FB/Douyin/TikTok • Ngang 16:9 / Dọc 9:16) → @ChinaVideo_bot',
         type: 'vince.telegram',
         position: [2240, 260],
         parameters: {
-          botToken: '{{ $env.ANTIGRAVITY_BOT_TOKEN || $env.MMO_ADMIN_TELEGRAM_BOT_TOKEN || $env.TELEGRAM_BOT_TOKEN }}',
+          botToken: '{{ $env.CHINA_VIDEO_BOT_TOKEN || $env.ANTIGRAVITY_BOT_TOKEN || $env.MMO_ADMIN_TELEGRAM_BOT_TOKEN || $env.TELEGRAM_BOT_TOKEN }}',
           chatId: '{{ $json.chatId || "1869249751" }}',
           message: '{{ $json.summary || "Đã hoàn tất quy trình sản xuất video!" }}',
         },
