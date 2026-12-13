@@ -727,17 +727,21 @@ class AntigravityBotEngine {
 
     const reply = async (text: string, inlineKeyboard?: Array<Array<{ text: string; callback_data?: string; url?: string }>>) => {
       const safeText = text.length > 3950 ? `${text.slice(0, 3920)}\n...(đã rút gọn)` : text;
-      await axios
-        .post(
-          `https://api.telegram.org/bot${botToken}/sendMessage`,
-          {
-            chat_id: payload.chatId,
-            text: safeText,
-            ...(inlineKeyboard ? { reply_markup: { inline_keyboard: inlineKeyboard } } : {}),
-          },
-          { timeout: 15000 }
-        )
-        .catch(() => undefined);
+      const body = {
+        chat_id: payload.chatId,
+        text: safeText,
+        ...(inlineKeyboard ? { reply_markup: { inline_keyboard: inlineKeyboard } } : {}),
+      };
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        try {
+          await axios.post(`https://api.telegram.org/bot${botToken}/sendMessage`, body, { timeout: 20000 });
+          return;
+        } catch (err: any) {
+          const desc = err?.response?.data?.description || err?.message || 'sendMessage error';
+          console.error(`[TelegramReply] bot=${botToken.split(':')[0]} attempt=${attempt} error: ${desc}`);
+          if (attempt < 2) await new Promise((r) => setTimeout(r, 800));
+        }
+      }
     };
 
     const answerCb = async (text?: string) => {

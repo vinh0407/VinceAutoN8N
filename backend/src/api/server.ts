@@ -60,6 +60,49 @@ export function createServer() {
     res.status(200).send('pong');
   });
 
+  // Read-only YouTube Cloud extraction probe (verifies Innertube IOS from Render IP without secrets)
+  app.get('/api/debug/yt-probe', async (req, res) => {
+    const vid = String(req.query.v || 'LwYMP8zhzeU').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 20);
+    const ua = 'com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)';
+    try {
+      const r = await axios.post(
+        'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
+        {
+          videoId: vid,
+          context: {
+            client: {
+              clientName: 'IOS',
+              clientVersion: '20.10.4',
+              deviceMake: 'Apple',
+              deviceModel: 'iPhone16,2',
+              osName: 'iPhone',
+              osVersion: '18.3.2.22D82',
+              hl: 'en',
+              gl: 'US',
+            },
+          },
+          contentCheckOk: true,
+          racyCheckOk: true,
+        },
+        { headers: { 'User-Agent': ua, 'Content-Type': 'application/json' }, timeout: 12000 }
+      );
+      const adaptive: any[] = r.data?.streamingData?.adaptiveFormats || [];
+      const formats: any[] = r.data?.streamingData?.formats || [];
+      res.json({
+        videoId: vid,
+        playability: r.data?.playabilityStatus?.status,
+        reason: r.data?.playabilityStatus?.reason || '',
+        title: r.data?.videoDetails?.title || '',
+        formatsCount: formats.length,
+        adaptiveCount: adaptive.length,
+        hasDirectVideo: adaptive.some((f) => f.url && String(f.mimeType || '').startsWith('video/mp4')),
+        hasDirectAudio: adaptive.some((f) => f.url && String(f.mimeType || '').startsWith('audio/mp4')),
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'probe failed' });
+    }
+  });
+
   // Google Gemini Pro / Google Flow Local Playwright Bridge endpoints (key-authenticated)
   const verifyStudioBridgeKey = (req: express.Request): boolean => {
     const provided = String(req.headers['x-bridge-key'] || req.query.key || '').trim();

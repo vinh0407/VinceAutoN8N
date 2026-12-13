@@ -159,16 +159,17 @@ async function tryYtDlpDownload(url: string, outPath: string): Promise<{ ok: boo
     fs.writeFileSync(cookiePath, Buffer.from(cookiesB64, 'base64'));
   }
 
-  // Try cookie-less iOS client first (avoids datacenter cookie mismatch!), then cookie-based progressive/mweb
+  // Try cookie-less iOS & Android clients with --force-ipv4 first (fixes Render IPv6 ENETUNREACH!), then cookie-based clients
   const attempts: Array<{ args: string[]; useCookies: boolean }> = [
     {
       useCookies: false,
       args: [
+        '-4',
         '--no-playlist',
         '--no-warnings',
         '--no-check-certificates',
         '--extractor-args',
-        'youtube:player_client=ios',
+        'youtube:player_client=ios,android',
         '--ffmpeg-location',
         ffmpeg,
         '-f',
@@ -180,6 +181,7 @@ async function tryYtDlpDownload(url: string, outPath: string): Promise<{ ok: boo
     {
       useCookies: true,
       args: [
+        '-4',
         '--no-playlist',
         '--no-warnings',
         '--no-check-certificates',
@@ -198,6 +200,7 @@ async function tryYtDlpDownload(url: string, outPath: string): Promise<{ ok: boo
     {
       useCookies: true,
       args: [
+        '-4',
         '--no-playlist',
         '--no-warnings',
         '--no-check-certificates',

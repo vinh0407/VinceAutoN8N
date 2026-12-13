@@ -216,6 +216,8 @@ export class TelegramPollingManager {
       console.warn(`[TelegramWebhook] No matching bot token found for botId=${botId || 'default'}`);
       return;
     }
+    const previewTxt = String(update?.callback_query?.data || update?.message?.text || update?.message?.caption || '[media]').slice(0, 60);
+    console.log(`[TelegramWebhook] Incoming bot=${botId || entry.token.split(':')[0]} chat=${update?.message?.chat?.id || update?.callback_query?.message?.chat?.id || '?'} text="${previewTxt}"`);
     await this.dispatch(
       { token: entry.token, workflowIds: entry.workflowIds, offset: 0, running: true },
       update
