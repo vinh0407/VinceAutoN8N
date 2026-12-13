@@ -744,8 +744,8 @@ class AntigravityBotEngine {
     };
 
     const showMainMenu = async () => {
-      const { data, session } = this.getOrCreateSession(chatKey);
       if (isChinaVideoBot) {
+        const data = this.readStore();
         const vidModelId: AIVideoModelId = data.activeVideoModelByChat?.[chatKey] || 'wan2.2';
         const vidSpec = AI_VIDEO_MODELS[vidModelId] || AI_VIDEO_MODELS['wan2.2'];
         await reply(
@@ -770,6 +770,7 @@ class AntigravityBotEngine {
         );
         return;
       }
+      const { data, session } = this.getOrCreateSession(chatKey);
       const title = this.getHonorific(data, chatKey);
       const llm = this.resolveSelectedLLM(chatKey);
       await reply(
@@ -779,10 +780,6 @@ class AntigravityBotEngine {
           `• Google AI Pro: ${GOOGLE_PRIMARY_EMAIL}\n` +
           `• Phiên: ${session.title} (${session.messages.length} tin)`,
         [
-          [
-            { text: '🛒 Gửi link aff', callback_data: 'ag:aff_link_mode' },
-            { text: '🎬 Link video', callback_data: 'ag:video_link_mode' },
-          ],
           [
             { text: '🚀 Mở Antigravity', url: ANTIGRAVITY_REMOTE_URL },
             { text: '🎨 Studio Ảnh/Video AI', callback_data: 'ag:studio' },
@@ -899,9 +896,11 @@ class AntigravityBotEngine {
       }
       const summary = globalMMOVault.getRevenueSummary();
       const sheetUrl = globalMMOVault.read().sheets.shopee?.url || '';
-      const data = this.readStore();
-      this.recordMemory(data, chatKey, 'link', `Đã lưu ${urls.length} link aff vào Google Sheet: ${urls.join(', ')}`);
-      this.writeStore(data);
+      if (!isChinaVideoBot) {
+        const data = this.readStore();
+        this.recordMemory(data, chatKey, 'link', `Đã lưu ${urls.length} link aff vào Google Sheet: ${urls.join(', ')}`);
+        this.writeStore(data);
+      }
 
       await reply(
         `✅ Dạ ${title}, em Vince đã nhận **${urls.length} link mới** và lưu vào Google Sheet!\n` +
@@ -944,10 +943,12 @@ class AntigravityBotEngine {
         };
         this.videoPipelineByChat.set(chatKey, state);
 
-        // Also log video link to memory
-        const data = this.readStore();
-        this.recordMemory(data, chatKey, 'link', `Video không logo (${dl.platform}): ${dl.title} — ${videoUrl}`);
-        this.writeStore(data);
+        // Log video link to chatbot memory only on main assistant bot (ChinaVideo bot is stateless)
+        if (!isChinaVideoBot) {
+          const data = this.readStore();
+          this.recordMemory(data, chatKey, 'link', `Video không logo (${dl.platform}): ${dl.title} — ${videoUrl}`);
+          this.writeStore(data);
+        }
 
         // Send downloaded watermark-free video right to Telegram
         await sendMediaFile(
@@ -1102,13 +1103,15 @@ class AntigravityBotEngine {
         );
       }
 
-      // Save to session + long-term memory
-      const nowIso = new Date().toISOString();
-      session.messages.push({ role: 'user', content: `[${title} yêu cầu tạo ảnh AI]: ${cleanIdea}`, at: nowIso });
-      session.messages.push({ role: 'assistant', content: `Em Vince đã tạo ảnh AI và xuất prompt Gemini Pro/Imagen 4: ${enhancedPrompt}`, at: nowIso });
-      this.recordMemory(data, chatKey, 'image_gen', `Tạo ảnh AI: ${cleanIdea}`, `Prompt Gemini Pro/Imagen 4: ${enhancedPrompt}`);
-      session.updatedAt = nowIso;
-      this.writeStore(data);
+      // Save to session + long-term memory only on main assistant bot (ChinaVideo bot has no chat memory)
+      if (!isChinaVideoBot) {
+        const nowIso = new Date().toISOString();
+        session.messages.push({ role: 'user', content: `[${title} yêu cầu tạo ảnh AI]: ${cleanIdea}`, at: nowIso });
+        session.messages.push({ role: 'assistant', content: `Em Vince đã tạo ảnh AI và xuất prompt Gemini Pro/Imagen 4: ${enhancedPrompt}`, at: nowIso });
+        this.recordMemory(data, chatKey, 'image_gen', `Tạo ảnh AI: ${cleanIdea}`, `Prompt Gemini Pro/Imagen 4: ${enhancedPrompt}`);
+        session.updatedAt = nowIso;
+        this.writeStore(data);
+      }
     };
 
     const runGenerateVideo = async (promptRaw: string) => {
@@ -1216,12 +1219,14 @@ class AntigravityBotEngine {
         );
       }
 
-      const nowIso = new Date().toISOString();
-      session.messages.push({ role: 'user', content: `[${title} yêu cầu tạo video AI Google Flow]: ${cleanIdea}`, at: nowIso });
-      session.messages.push({ role: 'assistant', content: aiRes.text, at: nowIso });
-      this.recordMemory(data, chatKey, 'text', `Tạo video AI Google Flow: ${cleanIdea}`, aiRes.text.slice(0, 450));
-      session.updatedAt = nowIso;
-      this.writeStore(data);
+      if (!isChinaVideoBot) {
+        const nowIso = new Date().toISOString();
+        session.messages.push({ role: 'user', content: `[${title} yêu cầu tạo video AI Google Flow]: ${cleanIdea}`, at: nowIso });
+        session.messages.push({ role: 'assistant', content: aiRes.text, at: nowIso });
+        this.recordMemory(data, chatKey, 'text', `Tạo video AI Google Flow: ${cleanIdea}`, aiRes.text.slice(0, 450));
+        session.updatedAt = nowIso;
+        this.writeStore(data);
+      }
     };
 
     const showProvidersMenu = async () => {

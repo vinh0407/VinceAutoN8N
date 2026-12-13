@@ -22,8 +22,10 @@ import {
 } from './video-ai-seed.js';
 import {
   SUPER_CHATBOT_PROJECT_ID,
+  CHINA_VIDEO_PROJECT_ID,
   createSuperChatbotProject,
   createSuperChatbotWorkflow,
+  createChinaVideoProject,
   createAffVideoProductionWorkflow,
 } from './super-chatbot-seed.js';
 
@@ -332,8 +334,14 @@ export class WorkflowStore {
       dirtyWorkflows = true;
     }
 
+    if (!this.projects.has(CHINA_VIDEO_PROJECT_ID)) {
+      this.projects.set(CHINA_VIDEO_PROJECT_ID, createChinaVideoProject());
+      dirtyProjects = true;
+    }
+
     const desiredVideoAff = createAffVideoProductionWorkflow();
-    if (!this.workflows.has(desiredVideoAff.id)) {
+    const existingVideoAff = this.workflows.get(desiredVideoAff.id);
+    if (!existingVideoAff || existingVideoAff.projectId !== CHINA_VIDEO_PROJECT_ID) {
       this.workflows.set(desiredVideoAff.id, desiredVideoAff);
       dirtyWorkflows = true;
     }
