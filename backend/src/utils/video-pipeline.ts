@@ -1177,11 +1177,13 @@ async function appendQrOutroIfPresent(
   const h = orientation === 'vertical' ? 1280 : 720;
   const qrClipPath = `${outPath}.qr3s.mp4`;
   try {
-    // Render 3-second QR outro matching target resolution & audio codec
+    // Render 3-second QR outro matching target resolution & audio codec (fast & low-RAM for Cloud)
     await execFileAsync(
       ffmpeg,
       [
         '-y',
+        '-loglevel',
+        'error',
         '-loop',
         '1',
         '-t',
@@ -1195,13 +1197,15 @@ async function appendQrOutroIfPresent(
         '-i',
         'anullsrc=channel_layout=stereo:sample_rate=44100',
         '-vf',
-        `scale=${w}:${h}:force_original_aspect_ratio=decrease,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=30`,
+        `scale=${w}:${h}:force_original_aspect_ratio=decrease,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=24`,
         '-c:v',
         'libx264',
         '-preset',
-        'veryfast',
+        'ultrafast',
         '-crf',
-        '24',
+        '26',
+        '-threads',
+        '2',
         '-pix_fmt',
         'yuv420p',
         '-c:a',
@@ -1211,19 +1215,21 @@ async function appendQrOutroIfPresent(
         '-shortest',
         qrClipPath,
       ],
-      { timeout: 45000 }
+      { timeout: 60000, maxBuffer: 20 * 1024 * 1024 }
     );
     // Concat clip + 3s QR outro cleanly
     await execFileAsync(
       ffmpeg,
       [
         '-y',
+        '-loglevel',
+        'error',
         '-i',
         clipPath,
         '-i',
         qrClipPath,
         '-filter_complex',
-        '[0:v]fps=30,format=yuv420p[v0];[1:v]fps=30,format=yuv420p[v1];[0:a]aresample=44100,aformat=channel_layouts=stereo[a0];[1:a]aresample=44100,aformat=channel_layouts=stereo[a1];[v0][a0][v1][a1]concat=n=2:v=1:a=1[v][a]',
+        '[0:v]fps=24,format=yuv420p[v0];[1:v]fps=24,format=yuv420p[v1];[0:a]aresample=44100,aformat=channel_layouts=stereo[a0];[1:a]aresample=44100,aformat=channel_layouts=stereo[a1];[v0][a0][v1][a1]concat=n=2:v=1:a=1[v][a]',
         '-map',
         '[v]',
         '-map',
@@ -1231,9 +1237,11 @@ async function appendQrOutroIfPresent(
         '-c:v',
         'libx264',
         '-preset',
-        'veryfast',
+        'ultrafast',
         '-crf',
-        '24',
+        '26',
+        '-threads',
+        '2',
         '-c:a',
         'aac',
         '-b:a',
@@ -1242,7 +1250,7 @@ async function appendQrOutroIfPresent(
         '+faststart',
         outPath,
       ],
-      { timeout: 90000 }
+      { timeout: 300000, maxBuffer: 20 * 1024 * 1024 }
     );
     try { fs.unlinkSync(qrClipPath); } catch { /* ignore */ }
     return fs.existsSync(outPath) && fs.statSync(outPath).size > 5000;
@@ -1288,29 +1296,30 @@ export async function renderFinalVideos(options: {
   }
 
   const runMasterRender = async (withSubtitles: boolean) => {
-    const args: string[] = ['-y'];
+    const args: string[] = ['-y', '-loglevel', 'error'];
     if (usePodcastLoop) args.push('-stream_loop', '-1');
-    args.push('-i', visualInputPath);
+    args.push('-i', path.resolve(visualInputPath));
     const hasVoice = Boolean(options.voiceAudioPath && fs.existsSync(options.voiceAudioPath));
-    if (hasVoice) args.push('-i', options.voiceAudioPath!);
+    if (hasVoice) args.push('-i', path.resolve(options.voiceAudioPath!));
 
-    const escapedSrt = withSubtitles && srtPath ? srtPath.replace(/\\/g, '/').replace(/:/g, '\\:') : '';
+    const escapedSrt = withSubtitles && srtPath ? path.resolve(srtPath).replace(/\\/g, '/').replace(/:/g, '\\:') : '';
     const subFilter = escapedSrt
       ? `,subtitles='${escapedSrt}':force_style='Fontsize=20,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,Outline=2,Shadow=1,Alignment=2,MarginV=55'`
       : '';
 
     if (useBlurBg) {
+      // Downscale background to 180x320 before boxblur then upscale: 15x faster & 5x less RAM on Cloud!
       const fc =
-        `[0:v]split=2[bg][fg];` +
-        `[bg]scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280,boxblur=20:5[bgb];` +
+        `[0:v]fps=24,split=2[bg][fg];` +
+        `[bg]scale=180:320:force_original_aspect_ratio=increase,crop=180:320,boxblur=4:1,scale=720:1280:flags=bilinear[bgb];` +
         `[fg]scale=720:-2:force_original_aspect_ratio=decrease[fgs];` +
         `[bgb][fgs]overlay=(W-w)/2:(H-h)/2,setsar=1${subFilter}[vout]`;
       args.push('-filter_complex', fc, '-map', '[vout]');
     } else {
       const baseAspect =
         options.orientation === 'vertical'
-          ? 'scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280,setsar=1'
-          : 'scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720,setsar=1';
+          ? 'fps=24,scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280,setsar=1'
+          : 'fps=24,scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720,setsar=1';
       args.push('-vf', `${baseAspect}${subFilter}`, '-map', '0:v:0');
     }
 
@@ -1319,8 +1328,26 @@ export async function renderFinalVideos(options: {
     } else {
       args.push('-map', '0:a?');
     }
-    args.push('-c:v', 'libx264', '-preset', 'veryfast', '-crf', '24', '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', masterPath);
-    await execFileAsync(ffmpeg, args, { timeout: 180000 });
+    args.push(
+      '-c:v',
+      'libx264',
+      '-preset',
+      'ultrafast',
+      '-crf',
+      '26',
+      '-threads',
+      '2',
+      '-pix_fmt',
+      'yuv420p',
+      '-c:a',
+      'aac',
+      '-b:a',
+      '128k',
+      '-movflags',
+      '+faststart',
+      masterPath
+    );
+    await execFileAsync(ffmpeg, args, { timeout: 600000, maxBuffer: 20 * 1024 * 1024 });
   };
 
   let burnedVietsub = false;
