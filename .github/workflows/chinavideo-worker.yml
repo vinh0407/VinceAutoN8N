@@ -1,0 +1,66 @@
+name: ChinaVideo 0-VND Cloud Worker (7GB RAM)
+
+on:
+  workflow_dispatch:
+    inputs:
+      chat_id:
+        description: 'Telegram Chat ID'
+        required: true
+        type: string
+      video_url:
+        description: 'Video URL (YouTube / Facebook / Douyin / TikTok / phimai.upco.vn)'
+        required: true
+        type: string
+      orientation:
+        description: 'vertical (9:16) or horizontal (16:9)'
+        required: false
+        default: 'vertical'
+        type: string
+      split_sec:
+        description: 'Seconds per cut clip'
+        required: false
+        default: '45'
+        type: string
+      voice:
+        description: 'KorvaTTS voice (khanh_vy, ngoc_huyen, hoang_nam...)'
+        required: false
+        default: 'khanh_vy'
+        type: string
+
+jobs:
+  produce-video:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js (for yt-dlp JS challenge solver)
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: Install FFmpeg, yt-dlp, KorvaTTS & PySceneDetect
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-dejavu-core
+          pip install -q -U yt-dlp korvatts scenedetect
+
+      - name: Run Video Production Pipeline & Send to Telegram
+        env:
+          CHINA_VIDEO_BOT_TOKEN: ${{ secrets.CHINA_VIDEO_BOT_TOKEN }}
+          CLOUDFLARE_AI_API_KEY: ${{ secrets.CLOUDFLARE_AI_API_KEY }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          YOUTUBE_COOKIES_B64: ${{ secrets.YOUTUBE_COOKIES_B64 }}
+          JOB_CHAT_ID: ${{ inputs.chat_id }}
+          JOB_VIDEO_URL: ${{ inputs.video_url }}
+          JOB_ORIENTATION: ${{ inputs.orientation }}
+          JOB_SPLIT_SEC: ${{ inputs.split_sec }}
+          JOB_VOICE: ${{ inputs.voice }}
+        run: python scripts/gha_video_worker.py

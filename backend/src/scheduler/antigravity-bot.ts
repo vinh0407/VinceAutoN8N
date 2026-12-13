@@ -948,6 +948,35 @@ class AntigravityBotEngine {
       );
     };
 
+    const dispatchGitHubVideoWorker = async (opts: {
+      videoUrl: string;
+      orientation?: 'vertical' | 'horizontal';
+      splitSec?: number;
+      voice?: string;
+    }): Promise<{ ok: boolean; error?: string }> => {
+      const ghTok = this.getGitHubToken();
+      if (!ghTok) return { ok: false, error: 'Chưa cấu hình GITHUB_TOKEN' };
+      try {
+        await axios.post(
+          `https://api.github.com/repos/${DEFAULT_REPO}/actions/workflows/chinavideo-worker.yml/dispatches`,
+          {
+            ref: 'main',
+            inputs: {
+              chat_id: chatKey,
+              video_url: opts.videoUrl,
+              orientation: opts.orientation || 'vertical',
+              split_sec: String(opts.splitSec ?? 45),
+              voice: opts.voice || 'khanh_vy',
+            },
+          },
+          { headers: this.ghHeaders(ghTok), timeout: 15000 }
+        );
+        return { ok: true };
+      } catch (err: any) {
+        return { ok: false, error: err?.response?.data?.message || err?.message || 'GitHub Actions dispatch error' };
+      }
+    };
+
     const handleVideoLinkDownload = async (inputText: string) => {
       const urlMatch = inputText.match(/https?:\/\/[^\s]+/i);
       if (!urlMatch) {
@@ -999,6 +1028,16 @@ class AntigravityBotEngine {
             (rawDrive?.uploaded && rawDrive.fileUrl ? `\n☁️ Đã lưu Google Drive (Video_Goc): ${rawDrive.fileUrl}` : '')
         );
       } catch (err: any) {
+        // Automatic 0-VND failover to GitHub Actions 7GB RAM Worker when Render Free cannot download YouTube/heavy video
+        const gha = await dispatchGitHubVideoWorker({ videoUrl, orientation: 'vertical', splitSec: 45, voice: 'khanh_vy' });
+        if (gha.ok) {
+          await reply(
+            `🚀 Server Render bị giới hạn với link này → đã **tự động chuyển sang GitHub Actions Cloud (7 GB RAM • 0đ)**!\n` +
+              `• Hệ thống đang tự chạy: Tải video → Tách âm thanh → Dịch/Đổi Tiểu Vinh review → Lồng tiếng KorvaTTS → Cắt clip + Vietsub + Mã QR.\n` +
+              `⏳ Video thành phẩm sẽ tự gửi thẳng về đây sau khoảng **2–4 phút** (kể cả khi tắt máy tính)!`
+          );
+          return;
+        }
         await reply(
           `❌ Chưa tải được video này:\n${err?.message || 'Lỗi tải video'}\n\nKiểm tra lại link công khai hoặc thử gửi trực tiếp file video nhé!`,
           [[{ text: '🎬 Thử lại Link video', callback_data: 'ag:video_link_mode' }, { text: '🏠 Menu chính', callback_data: 'ag:menu' }]]
