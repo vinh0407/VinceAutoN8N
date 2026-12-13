@@ -25,6 +25,11 @@ import {
   VideoTargetPlatform,
 } from '../utils/video-pipeline.js';
 import { AI_VIDEO_MODELS, AIVideoModelId, generateOpenSourceAIVideo } from '../utils/ai-video-gen.js';
+import {
+  getChinaVideoDriveConfig,
+  uploadVideoToGoogleDrive,
+  cleanupOldPipelineMedia,
+} from '../utils/gdrive-storage.js';
 
 export interface IAntigravityChatMsg {
   role: 'user' | 'assistant';
@@ -757,12 +762,13 @@ class AntigravityBotEngine {
         const vidSpec = AI_VIDEO_MODELS[vidModelId] || AI_VIDEO_MODELS['wan2.2'];
         const hasQr = fs.existsSync(getQrDonatePath());
         const sheetUrl = globalMMOVault.read().sheets.shopee?.url || 'https://docs.google.com/spreadsheets/d/1Kwu1NVcbW5SkMiAtm_XXxC_eJriSr-SiSFDqmkfJpiY/edit';
+        const driveCfg = getChinaVideoDriveConfig();
         await reply(
           `🎬 CHINA VIDEO & AFFILIATE STUDIO (@ChinaVideo_bot)\n` +
             `• Cơ chế 1: Gửi link Aff hoặc file .CSV → Lưu thẳng vào Google Sheet\n` +
             `• Cơ chế 2: Gửi Link video (YT/FB/Douyin/TikTok/phimai.upco.vn) HOẶC gửi trực tiếp File Video\n` +
-            `• Tự động: Nhận diện Tiếng Việt (đổi credit → Tiểu Vinh review) / Tiếng nước ngoài (dịch) → Vietsub + Lồng tiếng AI → Cắt nhiều phần + Mã QR cuối video → Hẹn đăng cách nhau 2 tiếng\n` +
-            `• Mã QR cuối video: ${hasQr ? '✅ Đã cài sẵn' : '⬜ Chưa cài (bấm nút dưới để gửi ảnh QR)'}\n` +
+            `• Lưu trữ đám mây: Tự đẩy lên Google Drive \`ChinaVideo/Video_Goc\` & \`Video_Da_Chinh_Sua\` + tự dọn file tạm cho nhẹ máy\n` +
+            `• Mã QR cuối video: ${hasQr ? '✅ Đã cài sẵn' : '⬜ Chưa cài'}\n` +
             `• Model Video AI: ${vidSpec.name}`,
           [
             [
@@ -770,15 +776,16 @@ class AntigravityBotEngine {
               { text: '🎬 Link video / Gửi video', callback_data: 'ag:video_link_mode' },
             ],
             [
+              { text: '☁️ Drive ChinaVideo', url: driveCfg.rootFolderUrl },
+              { text: '📊 Google Sheet Aff', url: sheetUrl },
+            ],
+            [
               { text: `💳 ${hasQr ? 'Đổi' : 'Cài'} ảnh Mã QR cuối video`, callback_data: 'ag:qr_upload_mode' },
-              { text: '📊 Mở Google Sheet Aff', url: sheetUrl },
-            ],
-            [
               { text: '🎥 Tạo Video AI', callback_data: 'ag:studio_video' },
-              { text: '🎨 Tạo Ảnh AI', callback_data: 'ag:studio_image' },
             ],
             [
-              { text: '🎞️ Chọn Model Video (Wan2.2 / Hunyuan / LTX)', callback_data: 'ag:vid_models' },
+              { text: '🎨 Tạo Ảnh AI', callback_data: 'ag:studio_image' },
+              { text: '🎞️ Model Video AI', callback_data: 'ag:vid_models' },
             ],
           ]
         );
@@ -973,6 +980,10 @@ class AntigravityBotEngine {
           this.writeStore(data);
         }
 
+        // Auto-upload raw video to Google Drive ChinaVideo/Video_Goc + clean old temp files
+        const rawDrive = await uploadVideoToGoogleDrive(dl.filePath, 'Video_Goc', dl.fileName).catch(() => ({ uploaded: false } as any));
+        cleanupOldPipelineMedia(45);
+
         // Send downloaded watermark-free video right to Telegram (skip upload if >49MB, go straight to pipeline board!)
         if (dl.sizeBytes <= 48 * 1024 * 1024) {
           await sendMediaFile(
@@ -982,7 +993,11 @@ class AntigravityBotEngine {
             `✅ Video KHÔNG LOGO (${dl.platform.toUpperCase()} • ${Math.round(dl.durationSec)}s): ${dl.title}`
           );
         }
-        await showVideoPipelineBoard(state, `✅ Đã tải xong video không logo (${(dl.sizeBytes / 1024 / 1024).toFixed(1)} MB • ${Math.round(dl.durationSec)}s)!`);
+        await showVideoPipelineBoard(
+          state,
+          `✅ Đã tải xong video không logo (${(dl.sizeBytes / 1024 / 1024).toFixed(1)} MB • ${Math.round(dl.durationSec)}s)!` +
+            (rawDrive?.uploaded && rawDrive.fileUrl ? `\n☁️ Đã lưu Google Drive (Video_Goc): ${rawDrive.fileUrl}` : '')
+        );
       } catch (err: any) {
         await reply(
           `❌ Chưa tải được video này:\n${err?.message || 'Lỗi tải video'}\n\nKiểm tra lại link công khai hoặc thử gửi trực tiếp file video nhé!`,
@@ -1846,7 +1861,10 @@ class AntigravityBotEngine {
             });
             st.lastRenderedParts = parts.map((p) => ({ partIndex: p.partIndex, totalParts: p.totalParts, filePath: p.filePath }));
             const affComment = globalSocialPublisher.buildFiveAffLinksComment();
+            const driveLinks: string[] = [];
             for (const p of parts) {
+              const up = await uploadVideoToGoogleDrive(p.filePath, 'Video_Da_Chinh_Sua', p.fileName).catch(() => ({ uploaded: false } as any));
+              if (up?.uploaded && up.fileUrl) driveLinks.push(`• Phần ${p.partIndex}/${p.totalParts}: ${up.fileUrl}`);
               const cap = globalSocialPublisher.buildCaption(st.title, p.partIndex, p.totalParts, orientation === 'vertical' ? 'tiktok' : 'facebook');
               await sendMediaFile(
                 'sendVideo',
@@ -1854,6 +1872,10 @@ class AntigravityBotEngine {
                 p.filePath,
                 `${cap}\n(${p.aspectRatio} • ${p.durationSec}s${p.hasVietsub ? ' • Vietsub' : ''}${p.hasNewVoice ? ' • Lồng tiếng AI' : ''})`
               );
+            }
+            cleanupOldPipelineMedia(45);
+            if (driveLinks.length > 0) {
+              await reply(`☁️ Đã lưu ${driveLinks.length} video chỉnh sửa vào Google Drive (ChinaVideo/Video_Da_Chinh_Sua):\n${driveLinks.join('\n')}`);
             }
             if (orientation === 'horizontal') {
               await reply(`💬 Bình luận 5 link bán hàng cho Facebook / YouTube:\n\n${affComment.text}`);

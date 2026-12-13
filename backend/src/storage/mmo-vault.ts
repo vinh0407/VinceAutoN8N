@@ -130,6 +130,22 @@ function setupVinceAutoKhoMMO() {
 function doPost(e) {
   try {
     const body = JSON.parse(e.postData.contents || '{}');
+    if (body.action === 'uploadVideo' && body.base64Data) {
+      const subName = body.subfolder === 'Video_Da_Chinh_Sua' ? 'Video_Da_Chinh_Sua' : 'Video_Goc';
+      let rootIt = DriveApp.getFoldersByName('ChinaVideo');
+      let rootFolder = rootIt.hasNext() ? rootIt.next() : DriveApp.createFolder('ChinaVideo');
+      let subIt = rootFolder.getFoldersByName(subName);
+      let targetFolder = subIt.hasNext() ? subIt.next() : rootFolder.createFolder(subName);
+      if (body.folderId) {
+        try { targetFolder = DriveApp.getFolderById(body.folderId); } catch (ex) {}
+      }
+      const bytes = Utilities.base64Decode(body.base64Data);
+      const blob = Utilities.newBlob(bytes, body.mimeType || 'video/mp4', body.fileName || ('video_' + Date.now() + '.mp4'));
+      const saved = targetFolder.createFile(blob);
+      return ContentService.createTextOutput(
+        JSON.stringify({ ok: true, fileId: saved.getId(), fileUrl: saved.getUrl(), folderUrl: targetFolder.getUrl(), rootFolderUrl: rootFolder.getUrl() })
+      ).setMimeType(ContentService.MimeType.JSON);
+    }
     const category = body.category || 'shopee';
     const row = Array.isArray(body.row) ? body.row : [new Date().toISOString(), JSON.stringify(body)];
     const props = PropertiesService.getScriptProperties();
