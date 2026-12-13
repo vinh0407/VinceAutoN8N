@@ -226,15 +226,8 @@ class MMOVaultStore {
   }
 
   buildShopeeAffiliateUrl(rawUrl: string): { affiliateUrl: string; subId: string } {
-    const cur = this.read();
-    const affId = cur.affiliateId || 'vinceauto_aff';
-    const subId = `tele_${new Date().toISOString().slice(0, 10).replace(/-/g, '')}`;
-    // If user already sent an official shortened Shopee Affiliate link (s.shopee.vn / shope.ee), preserve it directly!
-    if (/^https?:\/\/(?:s\.shopee\.vn|shope\.ee)\//i.test(rawUrl.trim())) {
-      return { affiliateUrl: rawUrl.trim(), subId };
-    }
-    const affiliateUrl = `https://s.shopee.vn/an_redir?origin_link=${encodeURIComponent(rawUrl)}&affiliate_id=${encodeURIComponent(affId)}&sub_id=${subId}`;
-    return { affiliateUrl, subId };
+    // User's Shopee links are already direct Affiliate links — preserve 100% verbatim without rewriting!
+    return { affiliateUrl: rawUrl.trim(), subId: '' };
   }
 
   async syncRowToGoogleSheet(category: SheetCategory, row: (string | number)[]): Promise<{ synced: boolean; sheetUrl?: string }> {

@@ -915,7 +915,7 @@ class AntigravityBotEngine {
           chatId: chatKey,
         });
         if (item.syncedToSheet) syncedCount++;
-        savedLines.push(`• ${u}${item.affiliateUrl ? `\n  ↳ Aff: ${item.affiliateUrl}` : ''}`);
+        savedLines.push(`• ${u}`);
       }
       const summary = globalMMOVault.getRevenueSummary();
       const sheetUrl = globalMMOVault.read().sheets.shopee?.url || '';
