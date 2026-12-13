@@ -61,7 +61,7 @@ export function getFfmpegBin(): string {
 }
 
 export function getMediaWorkDir(): string {
-  const dir = path.join(globalWorkflowStore.getDataDir(), 'media', 'pipeline');
+  const dir = path.resolve(globalWorkflowStore.getDataDir(), 'media', 'pipeline');
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
   return dir;
 }
@@ -1015,7 +1015,7 @@ export async function synthesizeVietnameseSpeech(
     const listFile = path.join(dir, `tts_list_${stamp}.txt`);
     fs.writeFileSync(
       listFile,
-      chunkPaths.map((p) => `file '${p.replace(/\\/g, '/').replace(/'/g, "'\\''")}'`).join('\n'),
+      chunkPaths.map((p) => `file '${path.resolve(p).replace(/\\/g, '/').replace(/'/g, "'\\''")}'`).join('\n'),
       'utf-8'
     );
     await execFileAsync(getFfmpegBin(), ['-y', '-f', 'concat', '-safe', '0', '-i', listFile, '-c', 'copy', voicePath], {
