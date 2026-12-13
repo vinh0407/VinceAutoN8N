@@ -942,14 +942,13 @@ class AntigravityBotEngine {
     };
 
     const handleVideoLinkDownload = async (inputText: string) => {
-      const title = this.getHonorific(this.readStore(), chatKey);
       const urlMatch = inputText.match(/https?:\/\/[^\s]+/i);
       if (!urlMatch) {
-        await reply(`⚠️ Dạ ${title}, em chưa thấy link video hợp lệ. Hãy gửi link từ YouTube, Facebook, Douyin, TikTok hoặc phimai.upco.vn ạ!`);
+        await reply('⚠️ Chưa thấy link video hợp lệ. Hãy gửi link từ YouTube, Facebook, Douyin, TikTok hoặc phimai.upco.vn!');
         return;
       }
       const videoUrl = urlMatch[0];
-      await reply(`⏳ Dạ ${title}, em Vince đang tải video **KHÔNG LOGO** từ:\n${videoUrl}\n(${title} chờ em vài giây nhé!)`);
+      await reply(`⏳ Đang tải video **KHÔNG LOGO** từ:\n${videoUrl}\n(Chờ vài giây nhé!)`);
       try {
         const dl = await downloadVideoNoWatermark(videoUrl);
         const state: IVideoPipelineState = {
@@ -974,18 +973,20 @@ class AntigravityBotEngine {
           this.writeStore(data);
         }
 
-        // Send downloaded watermark-free video right to Telegram
-        await sendMediaFile(
-          'sendVideo',
-          'video',
-          dl.filePath,
-          `✅ Dạ ${title}, video KHÔNG LOGO (${dl.platform.toUpperCase()} • ${Math.round(dl.durationSec)}s): ${dl.title}`
-        );
-        await showVideoPipelineBoard(state, `✅ Đã tải xong video không logo (${(dl.sizeBytes / 1024 / 1024).toFixed(1)} MB)!`);
+        // Send downloaded watermark-free video right to Telegram (skip upload if >49MB, go straight to pipeline board!)
+        if (dl.sizeBytes <= 48 * 1024 * 1024) {
+          await sendMediaFile(
+            'sendVideo',
+            'video',
+            dl.filePath,
+            `✅ Video KHÔNG LOGO (${dl.platform.toUpperCase()} • ${Math.round(dl.durationSec)}s): ${dl.title}`
+          );
+        }
+        await showVideoPipelineBoard(state, `✅ Đã tải xong video không logo (${(dl.sizeBytes / 1024 / 1024).toFixed(1)} MB • ${Math.round(dl.durationSec)}s)!`);
       } catch (err: any) {
         await reply(
-          `❌ Dạ ${title}, em chưa tải được video này:\n${err?.message || 'Lỗi tải video'}\n\n${title} kiểm tra xem video có để chế độ công khai không rồi thử gửi lại giúp em nhé!`,
-          [[{ text: '🎬 Thử lại Link video', callback_data: 'ag:video_link_mode' }, { text: '🏠 Menu Vince', callback_data: 'ag:menu' }]]
+          `❌ Chưa tải được video này:\n${err?.message || 'Lỗi tải video'}\n\nKiểm tra lại link công khai hoặc thử gửi trực tiếp file video nhé!`,
+          [[{ text: '🎬 Thử lại Link video', callback_data: 'ag:video_link_mode' }, { text: '🏠 Menu chính', callback_data: 'ag:menu' }]]
         );
       }
     };

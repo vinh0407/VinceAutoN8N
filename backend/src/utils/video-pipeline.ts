@@ -147,30 +147,45 @@ async function resolveYtDlpBin(): Promise<string> {
   return 'yt-dlp';
 }
 
-async function tryYtDlpDownload(url: string, outPath: string): Promise<boolean> {
+async function tryYtDlpDownload(url: string, outPath: string): Promise<{ ok: boolean; error?: string }> {
   try {
     const bin = await resolveYtDlpBin();
     const ffmpeg = getFfmpegBin();
-    await execFileAsync(
-      bin,
-      [
-        '--no-playlist',
-        '--no-warnings',
-        '--ffmpeg-location',
-        ffmpeg,
-        '-f',
-        'bestvideo[ext=mp4][height<=720]+bestaudio[ext=m4a]/best[ext=mp4][height<=720]/best[ext=mp4]/best',
-        '--merge-output-format',
-        'mp4',
-        '-o',
-        outPath,
-        url,
-      ],
-      { timeout: 120000 }
-    );
-    return fs.existsSync(outPath) && fs.statSync(outPath).size > 10_000;
-  } catch {
-    return false;
+    const args = [
+      '--no-playlist',
+      '--no-warnings',
+      '--no-check-certificates',
+      '--js-runtimes',
+      'node',
+      '--remote-components',
+      'ejs:github',
+      '--ffmpeg-location',
+      ffmpeg,
+      '-f',
+      'bestvideo[height<=720]+bestaudio/best[height<=720]/best',
+      '--merge-output-format',
+      'mp4',
+      '-o',
+      outPath,
+    ];
+
+    // Optional YouTube cookies (base64 Netscape cookies.txt) for datacenter IPs on Render
+    const creds = globalWorkflowStore.getCredentials() || {};
+    const cookiesB64 = String(creds.YOUTUBE_COOKIES_B64 || process.env.YOUTUBE_COOKIES_B64 || '').trim();
+    if (cookiesB64) {
+      const cookiePath = path.join(globalWorkflowStore.getDataDir(), 'bin', 'yt_cookies.txt');
+      if (!fs.existsSync(path.dirname(cookiePath))) fs.mkdirSync(path.dirname(cookiePath), { recursive: true });
+      fs.writeFileSync(cookiePath, Buffer.from(cookiesB64, 'base64'));
+      args.push('--cookies', cookiePath);
+    }
+
+    args.push(url);
+    await execFileAsync(bin, args, { timeout: 300000 });
+    const ok = fs.existsSync(outPath) && fs.statSync(outPath).size > 10_000;
+    return { ok };
+  } catch (err: any) {
+    const msg = String(err?.stderr || err?.message || '').trim().slice(0, 260);
+    return { ok: false, error: msg };
   }
 }
 
@@ -448,6 +463,7 @@ export async function downloadVideoNoWatermark(url: string): Promise<IDownloaded
   const filePath = path.join(dir, fileName);
 
   let ok = false;
+  let lastErr = '';
   let title = `Video ${platform}`;
 
   if (platform === 'tiktok' || platform === 'douyin') {
@@ -468,19 +484,33 @@ export async function downloadVideoNoWatermark(url: string): Promise<IDownloaded
       if (r.title) title = r.title;
     }
     // Priority 4: yt-dlp (with bundled ffmpeg-static)
-    if (!ok) ok = await tryYtDlpDownload(url, filePath);
+    if (!ok) {
+      const y = await tryYtDlpDownload(url, filePath);
+      ok = y.ok;
+      if (y.error) lastErr = y.error;
+    }
   } else if (platform === 'facebook') {
     const r = await downloadViaFacebookHtml(url, filePath);
     ok = r.ok;
     if (r.title) title = r.title;
-    if (!ok) ok = await tryYtDlpDownload(url, filePath);
+    if (!ok) {
+      const y = await tryYtDlpDownload(url, filePath);
+      ok = y.ok;
+      if (y.error) lastErr = y.error;
+    }
   } else if (platform === 'phimai') {
     const r = await downloadViaPhimaiUpco(url, filePath);
     ok = r.ok;
     if (r.title) title = r.title;
-    if (!ok) ok = await tryYtDlpDownload(url, filePath);
+    if (!ok) {
+      const y = await tryYtDlpDownload(url, filePath);
+      ok = y.ok;
+      if (y.error) lastErr = y.error;
+    }
   } else if (platform === 'youtube') {
-    ok = await tryYtDlpDownload(url, filePath);
+    const y = await tryYtDlpDownload(url, filePath);
+    ok = y.ok;
+    if (y.error) lastErr = y.error;
     if (!ok) {
       const r = await downloadViaYouTubeFallback(url, filePath);
       ok = r.ok;
@@ -496,13 +526,15 @@ export async function downloadVideoNoWatermark(url: string): Promise<IDownloaded
         ok = fs.existsSync(filePath) && fs.statSync(filePath).size > 10_000;
       }
     } catch {
-      ok = await tryYtDlpDownload(url, filePath);
+      const y = await tryYtDlpDownload(url, filePath);
+      ok = y.ok;
+      if (y.error) lastErr = y.error;
     }
   }
 
   if (!ok || !fs.existsSync(filePath)) {
     throw new Error(
-      `Không tải được video từ ${platform} (${url}). Hãy kiểm tra lại link công khai (hoặc cài thêm yt-dlp trên máy cục bộ đối với video YouTube/Facebook hạn chế).`
+      `Không tải được video từ ${platform} (${url}).${lastErr ? `\nChi tiết: ${lastErr}` : ''}`
     );
   }
 
