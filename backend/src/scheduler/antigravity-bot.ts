@@ -2346,6 +2346,32 @@ class AntigravityBotEngine {
       const fileName = payload.documentName || 'document.txt';
       const lowerName = fileName.toLowerCase();
 
+      // YouTube Netscape cookies.txt upload -> auto-save YOUTUBE_COOKIES_B64 (encrypted backup to Gist!)
+      if (lowerName.endsWith('.txt') && /cookie/i.test(lowerName)) {
+        const file = await this.downloadTelegramFile(botToken, payload.documentFileId);
+        if (!file) {
+          await reply('❌ Không tải được file cookies.txt từ Telegram. Hãy gửi lại nhé!');
+          return true;
+        }
+        const txt = file.buffer.toString('utf-8');
+        if (!txt.includes('youtube.com') && !txt.includes('Netscape HTTP Cookie')) {
+          await reply('⚠️ File này không đúng định dạng Netscape `cookies.txt` của YouTube. Hãy xuất từ trang youtube.com bằng extension **Get cookies.txt LOCALLY** rồi gửi lại nhé!');
+          return true;
+        }
+        const b64 = file.buffer.toString('base64');
+        const cookiePath = path.join(globalWorkflowStore.getDataDir(), 'bin', 'yt_cookies.txt');
+        if (!fs.existsSync(path.dirname(cookiePath))) fs.mkdirSync(path.dirname(cookiePath), { recursive: true });
+        fs.writeFileSync(cookiePath, file.buffer);
+        globalWorkflowStore.setCredentials({ YOUTUBE_COOKIES_B64: b64 });
+        process.env.YOUTUBE_COOKIES_B64 = b64;
+        void globalCloudBackup.push();
+        await reply(
+          '✅ Đã nạp **Cookie YouTube** thành công & lưu mã hóa lên Cloud!\n' +
+            'Từ giờ `@ChinaVideo_bot` có thể tải video YouTube 24/7 trên Render kể cả khi tắt máy. Hãy gửi link YouTube test ngay nhé!'
+        );
+        return true;
+      }
+
       // CSV Affiliate Link Import -> Google Sheet (01_Kho_Link_Shopee_Affiliate)
       if (lowerName.endsWith('.csv') || (isChinaVideoBot && lowerName.endsWith('.txt'))) {
         await reply(`📊 Đang đọc file CSV "${fileName}" và lưu toàn bộ link Affiliate vào Google Sheet...`);
