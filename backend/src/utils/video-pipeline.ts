@@ -605,8 +605,53 @@ export async function extractAudioFromVideo(videoPath: string): Promise<{ audioP
   return { audioPath, audioFileName };
 }
 
+export function pickRandomVietnameseVoice(): { id: string; label: string } {
+  const idx = Math.floor(Math.random() * KORVA_VOICES.length);
+  return KORVA_VOICES[idx];
+}
+
+async function transcribeSingleChunkCloudflare(
+  chunkPath: string,
+  cfKey: string,
+  cfAccount: string
+): Promise<{ text: string; engine: string } | null> {
+  const audioBuf = fs.readFileSync(chunkPath);
+  if (audioBuf.length < 1000) return null;
+  // Priority 1: Whisper Large V3 Turbo (supports Vietnamese + Chinese + English natively)
+  try {
+    const res = await axios.post(
+      `https://api.cloudflare.com/client/v4/accounts/${cfAccount}/ai/run/@cf/openai/whisper-large-v3-turbo`,
+      { audio: audioBuf.toString('base64') },
+      {
+        headers: { Authorization: `Bearer ${cfKey}`, 'Content-Type': 'application/json' },
+        timeout: 60000,
+      }
+    );
+    const text = String(res.data?.result?.text || '').trim();
+    if (text) return { text, engine: 'cloudflare-whisper-large-v3-turbo' };
+  } catch {
+    // fallback to standard @cf/openai/whisper binary endpoint
+    try {
+      const res2 = await axios.post(
+        `https://api.cloudflare.com/client/v4/accounts/${cfAccount}/ai/run/@cf/openai/whisper`,
+        audioBuf,
+        {
+          headers: { Authorization: `Bearer ${cfKey}`, 'Content-Type': 'application/octet-stream' },
+          timeout: 60000,
+        }
+      );
+      const text = String(res2.data?.result?.text || '').trim();
+      if (text) return { text, engine: 'cloudflare-whisper' };
+    } catch {
+      // fall through
+    }
+  }
+  return null;
+}
+
 /**
- * Step 3: Speech-to-Text (Chuyển âm thanh thành văn bản) via Cloudflare Workers AI Whisper
+ * Step 3: Speech-to-Text (Chuyển âm thanh thành văn bản) via Chunked Cloudflare Workers AI Whisper
+ * Automatically splits long audio (>75s / >900KB) into 75-second segments (~550KB each) so 30-60 min videos NEVER hit payload limits!
  */
 export async function transcribeAudioToText(audioPath: string): Promise<{ text: string; engine: string }> {
   const creds = globalWorkflowStore.getCredentials() || {};
@@ -614,34 +659,39 @@ export async function transcribeAudioToText(audioPath: string): Promise<{ text: 
   const cfAccount = String(creds.CLOUDFLARE_ACCOUNT_ID || process.env.CLOUDFLARE_ACCOUNT_ID || '').trim();
 
   if (cfKey && cfAccount) {
-    const audioBuf = fs.readFileSync(audioPath);
-    // Try Whisper Large V3 Turbo first (supports Vietnamese + Chinese + English natively!)
-    try {
-      const res = await axios.post(
-        `https://api.cloudflare.com/client/v4/accounts/${cfAccount}/ai/run/@cf/openai/whisper-large-v3-turbo`,
-        { audio: audioBuf.toString('base64') },
-        {
-          headers: { Authorization: `Bearer ${cfKey}`, 'Content-Type': 'application/json' },
-          timeout: 60000,
-        }
-      );
-      const text = String(res.data?.result?.text || '').trim();
-      if (text) return { text, engine: 'cloudflare-whisper-large-v3-turbo' };
-    } catch {
-      // fallback to standard @cf/openai/whisper with binary payload
+    const sizeBytes = fs.existsSync(audioPath) ? fs.statSync(audioPath).size : 0;
+    const durSec = await probeDurationSec(audioPath);
+
+    // Small file (<= 75s & <= 900KB): transcribe directly
+    if (sizeBytes > 0 && sizeBytes <= 900_000 && (durSec === 0 || durSec <= 80)) {
+      const single = await transcribeSingleChunkCloudflare(audioPath, cfKey, cfAccount);
+      if (single) return single;
+    } else if (sizeBytes > 0) {
+      // Long audio (e.g., 10–60 minute audio story): slice into 75s chunks & transcribe every chunk cleanly!
+      const chunkDir = path.join(getMediaWorkDir(), `stt_chunks_${Date.now()}`);
+      fs.mkdirSync(chunkDir, { recursive: true });
       try {
-        const res2 = await axios.post(
-          `https://api.cloudflare.com/client/v4/accounts/${cfAccount}/ai/run/@cf/openai/whisper`,
-          audioBuf,
-          {
-            headers: { Authorization: `Bearer ${cfKey}`, 'Content-Type': 'application/octet-stream' },
-            timeout: 60000,
-          }
+        const pattern = path.join(chunkDir, 'chunk_%03d.mp3');
+        await execFileAsync(
+          getFfmpegBin(),
+          ['-y', '-i', audioPath, '-f', 'segment', '-segment_time', '75', '-c:a', 'libmp3lame', '-ar', '16000', '-ac', '1', '-b:a', '48k', pattern],
+          { timeout: 120000 }
         );
-        const text = String(res2.data?.result?.text || '').trim();
-        if (text) return { text, engine: 'cloudflare-whisper' };
-      } catch {
-        // fall through
+        const files = fs.readdirSync(chunkDir).filter((f) => f.endsWith('.mp3')).sort();
+        const transcripts: string[] = [];
+        let engineUsed = 'cloudflare-whisper-large-v3-turbo';
+        for (const f of files) {
+          const r = await transcribeSingleChunkCloudflare(path.join(chunkDir, f), cfKey, cfAccount);
+          if (r?.text) {
+            transcripts.push(r.text);
+            engineUsed = r.engine;
+          }
+        }
+        if (transcripts.length > 0) {
+          return { text: transcripts.join(' '), engine: `${engineUsed} (${files.length} chunks)` };
+        }
+      } finally {
+        try { fs.rmSync(chunkDir, { recursive: true, force: true }); } catch { /* ignore */ }
       }
     }
   }
@@ -800,7 +850,8 @@ export async function synthesizeVietnameseSpeech(
 ): Promise<{ voicePath: string; voiceFileName: string; engine: string }> {
   const opts = typeof options === 'string' ? { engine: 'auto' as TtsEnginePreference, voice: options } : options;
   const preferredEngine: TtsEnginePreference = opts.engine || 'auto';
-  const requestedVoice = (opts.voice || 'khanh_vy').trim();
+  const rawVoice = (opts.voice || 'random').trim();
+  const requestedVoice = rawVoice === 'random' ? pickRandomVietnameseVoice().id : rawVoice;
   const dir = getMediaWorkDir();
   const stamp = Date.now();
   const voiceFileName = `tts_vi_${stamp}.mp3`;
@@ -1365,4 +1416,149 @@ export async function renderFinalVideos(options: {
     }
   }
   return parts;
+}
+
+/**
+ * Full-Video Chapter-by-Chapter Production Pipeline (2–3 minutes per part until the ENTIRE long video is finished!)
+ * - Picks 1 random voice (when voice === 'random') and keeps it consistent across all parts of the same video.
+ * - Extracts each 2–3 min chapter -> Chunked Whisper STT -> Replace credits with "Tiểu Vinh review" / Translate -> AI TTS -> Render (Original or Silent YT Podcast Background) + Vietsub + 3s VietQR Outro!
+ * - Calls `onPartReady` immediately after each part finishes so Telegram streams Part 1, Part 2... live!
+ */
+export async function processFullVideoInChapters(options: {
+  sourceVideoPath: string;
+  orientation: VideoOrientation;
+  targetPlatform: VideoTargetPlatform;
+  chapterSeconds?: number; // default 150s (2.5 minutes — right in 2-3 min range!)
+  ttsEngine?: TtsEnginePreference;
+  ttsVoice?: string; // 'random' picks 1 random voice from KorvaTTS 10 voices
+  addVietsub?: boolean;
+  blurBackground?: boolean;
+  usePodcastBackground?: boolean;
+  onPartReady?: (info: {
+    part: IRenderedVideoPart;
+    script: string;
+    ttsEngineUsed: string;
+    voiceName: string;
+  }) => Promise<void>;
+}): Promise<{ parts: IRenderedVideoPart[]; voiceName: string; totalDurationSec: number }> {
+  const ffmpeg = getFfmpegBin();
+  const dir = getMediaWorkDir();
+  const stamp = Date.now();
+  const totalDurationSec = (await probeDurationSec(options.sourceVideoPath)) || 60;
+  const chapterSec = Math.max(45, Number(options.chapterSeconds || 150)); // default 150s = 2m30s
+  const totalChapters = Math.max(1, Math.ceil(totalDurationSec / chapterSec));
+
+  // Pick 1 random voice for the entire video if 'random' or unset
+  const chosenVoiceObj =
+    !options.ttsVoice || options.ttsVoice === 'random'
+      ? pickRandomVietnameseVoice()
+      : KORVA_VOICES.find((v) => v.id === options.ttsVoice) || { id: options.ttsVoice, label: options.ttsVoice };
+
+  const allParts: IRenderedVideoPart[] = [];
+
+  for (let i = 0; i < totalChapters; i++) {
+    const startSec = i * chapterSec;
+    const remain = totalDurationSec - startSec;
+    if (remain < 5 && i > 0) break; // skip tiny trailing <5s silence
+    const segLen = Math.min(chapterSec, remain);
+
+    // 1. Slice audio for this 2–3 min chapter
+    const chapAudioPath = path.join(dir, `chap_${i + 1}_audio_${stamp}.mp3`);
+    await execFileAsync(
+      ffmpeg,
+      [
+        '-y',
+        '-ss',
+        String(startSec),
+        '-t',
+        String(segLen),
+        '-i',
+        options.sourceVideoPath,
+        '-vn',
+        '-acodec',
+        'libmp3lame',
+        '-ar',
+        '16000',
+        '-ac',
+        '1',
+        '-b:a',
+        '48k',
+        chapAudioPath,
+      ],
+      { timeout: 60000 }
+    );
+
+    // 2. Chunked Cloudflare Whisper STT on this chapter
+    const stt = await transcribeAudioToText(chapAudioPath);
+    if (!stt.text || stt.engine === 'fallback-empty') {
+      try { fs.unlinkSync(chapAudioPath); } catch { /* ignore */ }
+      continue;
+    }
+
+    // 3. Rewrite / Translate / Replace old credits -> Tiểu Vinh review
+    const chapScript = await rewriteScriptWithAI(stt.text);
+
+    // 4. Synthesize Vietnamese AI voice using the chosen random voice
+    const tts = await synthesizeVietnameseSpeech(chapScript, {
+      engine: options.ttsEngine || 'auto',
+      voice: chosenVoiceObj.id,
+    });
+
+    // 5. Prepare visual input for this chapter (silent YT Podcast loop OR matching slice of original video)
+    let visualSource = options.sourceVideoPath;
+    let tempVideoSlice = '';
+    if (!options.usePodcastBackground) {
+      tempVideoSlice = path.join(dir, `chap_${i + 1}_vid_${stamp}.mp4`);
+      await execFileAsync(
+        ffmpeg,
+        ['-y', '-ss', String(startSec), '-t', String(Math.max(segLen, 10)), '-i', options.sourceVideoPath, '-c', 'copy', tempVideoSlice],
+        { timeout: 60000 }
+      );
+      if (fs.existsSync(tempVideoSlice) && fs.statSync(tempVideoSlice).size > 5000) {
+        visualSource = tempVideoSlice;
+      }
+    }
+
+    // 6. Render this 2–3 min part (with Vietsub + Blur 9:16/16:9 + 3s VietQR Outro)
+    const rendered = await renderFinalVideos({
+      sourceVideoPath: visualSource,
+      voiceAudioPath: tts.voicePath,
+      vietsubText: options.addVietsub !== false ? chapScript : undefined,
+      orientation: options.orientation,
+      targetPlatform: options.targetPlatform,
+      splitSeconds: 0, // already sliced to 2–3 min chapter!
+      blurBackground: options.blurBackground,
+      usePodcastBackground: options.usePodcastBackground,
+    });
+
+    if (rendered[0]) {
+      const part: IRenderedVideoPart = {
+        ...rendered[0],
+        partIndex: i + 1,
+        totalParts: totalChapters,
+      };
+      allParts.push(part);
+      if (options.onPartReady) {
+        await options.onPartReady({
+          part,
+          script: chapScript,
+          ttsEngineUsed: tts.engine,
+          voiceName: chosenVoiceObj.label,
+        });
+      }
+    }
+
+    // Cleanup intermediate temp files for this chapter to keep disk light
+    for (const f of [chapAudioPath, tts.voicePath, tempVideoSlice]) {
+      if (f && fs.existsSync(f)) {
+        try { fs.unlinkSync(f); } catch { /* ignore */ }
+      }
+    }
+  }
+
+  return {
+    parts: allParts,
+    voiceName: chosenVoiceObj.label,
+    totalDurationSec,
+  };
 }

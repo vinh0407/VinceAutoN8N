@@ -15,6 +15,7 @@ import {
   rewriteScriptWithAI,
   synthesizeVietnameseSpeech,
   renderFinalVideos,
+  processFullVideoInChapters,
   getMediaWorkDir,
   getQrDonatePath,
   getPodcastBgPath,
@@ -1000,11 +1001,11 @@ class AntigravityBotEngine {
           title: dl.title,
           videoPath: dl.filePath,
           durationSec: dl.durationSec,
-          splitSeconds: 45,
+          splitSeconds: 150,
           addVietsub: true,
           blurBackground: true,
           ttsEngine: 'auto',
-          ttsVoice: 'khanh_vy',
+          ttsVoice: 'random',
           updatedAt: Date.now(),
         };
         this.videoPipelineByChat.set(chatKey, state);
@@ -1721,8 +1722,9 @@ class AntigravityBotEngine {
         if (action === 'vp_voice_menu') {
           await answerCb('Chọn giọng đọc AI');
           await reply(
-            `🎙️ Dạ ${title}, chọn giọng đọc AI Tiếng Việt (KorvaTTS 44.1kHz • VieNeu-TTS v3 Turbo/v4 API):`,
+            `🎙️ Chọn giọng đọc AI Tiếng Việt (mặc định: 🎲 Random 1 giọng bất kỳ):`,
             [
+              [{ text: '🎲 Random 1 giọng bất kỳ (Khuyên dùng)', callback_data: 'ag:vp_set_voice:auto:random' }],
               [
                 { text: '🎙️ KorvaTTS: Khánh Vy (Nữ)', callback_data: 'ag:vp_set_voice:korvatts:khanh_vy' },
                 { text: '🎙️ KorvaTTS: Ngọc Huyền (Nữ)', callback_data: 'ag:vp_set_voice:korvatts:ngoc_huyen' },
@@ -1735,7 +1737,6 @@ class AntigravityBotEngine {
                 { text: '🎙️ KorvaTTS: Quang Huy (Nam)', callback_data: 'ag:vp_set_voice:korvatts:quang_huy' },
                 { text: '🦜 VieNeu-TTS (v3 Turbo/v4)', callback_data: 'ag:vp_set_voice:vieneu:default' },
               ],
-              [{ text: '⚡ Tự động (KorvaTTS → VieNeu → Cloud)', callback_data: 'ag:vp_set_voice:auto:khanh_vy' }],
             ]
           );
           return true;
@@ -1753,12 +1754,13 @@ class AntigravityBotEngine {
         }
 
         if (action === 'vp_split') {
-          const cycle = [0, 30, 45, 60];
+          const cycle = [150, 180, 120, 60, 45, 0];
           const idx = cycle.indexOf(st.splitSeconds);
           st.splitSeconds = cycle[(idx + 1) % cycle.length];
           st.updatedAt = Date.now();
-          await answerCb(st.splitSeconds ? `Cắt mỗi ${st.splitSeconds}s` : 'Giữ nguyên 1 clip');
-          await showVideoPipelineBoard(st, `✂️ Đã đổi chế độ cắt clip: ${st.splitSeconds ? `${st.splitSeconds}s/video nhỏ` : 'Giữ nguyên 1 clip'}`);
+          const lbl = st.splitSeconds >= 60 ? `${(st.splitSeconds / 60).toFixed(st.splitSeconds % 60 === 0 ? 0 : 1)} phút/clip` : st.splitSeconds ? `${st.splitSeconds}s/clip` : 'Giữ nguyên 1 clip';
+          await answerCb(lbl);
+          await showVideoPipelineBoard(st, `✂️ Đã đổi độ dài mỗi video nhỏ: **${lbl}**`);
           return true;
         }
 
@@ -1948,59 +1950,52 @@ class AntigravityBotEngine {
           const isPodcastMode = action === 'vp_podcast';
           const orientation: VideoOrientation = val === 'horizontal' ? 'horizontal' : 'vertical';
           const targetPlatform: VideoTargetPlatform = orientation === 'vertical' ? 'tiktok' : 'youtube';
-          await answerCb(isPodcastMode ? 'Đang tạo Video Audio / Podcast...' : 'Đang chạy trọn gói A → Z...');
+          const chapterSec = st.splitSeconds >= 45 ? st.splitSeconds : 150; // default 150s = 2.5 minutes per part!
+          const estParts = Math.max(1, Math.ceil((st.durationSec || 60) / chapterSec));
+          await answerCb(isPodcastMode ? 'Đang tạo chuỗi Video Podcast...' : 'Đang chạy trọn gói toàn bộ video...');
           await reply(
-            `${isPodcastMode ? '🎧' : '⚡'} Đang chạy **${isPodcastMode ? 'CHẾ ĐỘ VIDEO AUDIO / PODCAST (Nền YT 2YH1dJ5F_Bk không tiếng)' : 'TRỌN GÓI A → Z'}** (${orientation === 'vertical' ? 'Dọc 9:16 TikTok' : 'Ngang 16:9 YouTube/Facebook'}):\n` +
-              `Tách âm thanh → Whisper STT → Lọc & đổi Tiểu Vinh review → Lồng tiếng AI → ${isPodcastMode ? 'Ghép nền YouTube không tiếng + ' : ''}Cắt clip (${st.splitSeconds || 'nguyên bản'}s) + Vietsub + Mã QR...\n` +
-              `(Chờ khoảng 30–90 giây nhé!)`
+            `${isPodcastMode ? '🎧' : '⚡'} Bắt đầu xử lý **TOÀN BỘ VIDEO** (${Math.round(st.durationSec || 0)}s → dự kiến **${estParts} phần**, mỗi phần ~${(chapterSec / 60).toFixed(1)} phút):\n` +
+              `• Nhận diện giọng nói: Whisper Large V3 Turbo (tự chia nhỏ 75s không lỗi)\n` +
+              `• Lọc & đổi credit cũ → **Tiểu Vinh review** (hoặc dịch tiếng nước ngoài)\n` +
+              `• Giọng đọc: **${st.ttsVoice === 'random' ? '🎲 Random 1 giọng AI bất kỳ' : st.ttsVoice}**\n` +
+              `• Hình nền: ${isPodcastMode ? 'Nền YouTube không tiếng (2YH1dJ5F_Bk)' : 'Video gốc'} • ${orientation === 'vertical' ? 'Dọc 9:16 (Nền mờ)' : 'Ngang 16:9'} + Vietsub + Mã QR\n\n` +
+              `⏳ Xong phần nào em sẽ gửi thẳng lên đây ngay phần đó cho đến hết video!`
           );
           try {
-            if (!st.audioPath || !fs.existsSync(st.audioPath)) {
-              const { audioPath } = await extractAudioFromVideo(st.videoPath);
-              st.audioPath = audioPath;
-            }
-            if (!st.transcript) {
-              const stt = await transcribeAudioToText(st.audioPath);
-              st.transcript = stt.text;
-            }
-            if (!st.editedScript) {
-              st.editedScript = await rewriteScriptWithAI(st.transcript);
-            }
-            if (!st.voicePath || !fs.existsSync(st.voicePath)) {
-              const tts = await synthesizeVietnameseSpeech(st.editedScript, { engine: st.ttsEngine, voice: st.ttsVoice });
-              st.voicePath = tts.voicePath;
-            }
-            const parts = await renderFinalVideos({
-              sourceVideoPath: st.videoPath,
-              voiceAudioPath: st.voicePath,
-              vietsubText: st.addVietsub ? st.editedScript : undefined,
-              orientation,
-              targetPlatform,
-              splitSeconds: st.splitSeconds,
-              blurBackground: st.blurBackground,
-              usePodcastBackground: isPodcastMode,
-            });
-            st.lastRenderedParts = parts.map((p) => ({ partIndex: p.partIndex, totalParts: p.totalParts, filePath: p.filePath }));
             const affComment = globalSocialPublisher.buildFiveAffLinksComment();
             const driveLinks: string[] = [];
-            await reply(`📝 Kịch bản ${isPodcastMode ? 'Podcast Audio' : 'Vietsub & Lồng tiếng'} (Tiểu Vinh review):\n${st.editedScript.slice(0, 1500)}`);
-            for (const p of parts) {
-              const up = await uploadVideoToGoogleDrive(p.filePath, 'Video_Da_Chinh_Sua', p.fileName).catch(() => ({ uploaded: false } as any));
-              if (up?.uploaded && up.fileUrl) driveLinks.push(`• Phần ${p.partIndex}/${p.totalParts}: ${up.fileUrl}`);
-              const cap = globalSocialPublisher.buildCaption(st.title, p.partIndex, p.totalParts, orientation === 'vertical' ? 'tiktok' : 'facebook');
-              await sendMediaFile(
-                'sendVideo',
-                'video',
-                p.filePath,
-                `${isPodcastMode ? '🎧 [Podcast Audio] ' : ''}${cap}\n(${p.aspectRatio} • ${p.durationSec}s${p.hasVietsub ? ' • Vietsub' : ''} • Lồng tiếng AI)`
-              );
-            }
+            const batch = await processFullVideoInChapters({
+              sourceVideoPath: st.videoPath,
+              orientation,
+              targetPlatform,
+              chapterSeconds: chapterSec,
+              ttsEngine: st.ttsEngine,
+              ttsVoice: st.ttsVoice || 'random',
+              addVietsub: st.addVietsub,
+              blurBackground: st.blurBackground,
+              usePodcastBackground: isPodcastMode,
+              onPartReady: async ({ part, ttsEngineUsed, voiceName }) => {
+                const up = await uploadVideoToGoogleDrive(part.filePath, 'Video_Da_Chinh_Sua', part.fileName).catch(() => ({ uploaded: false } as any));
+                if (up?.uploaded && up.fileUrl) driveLinks.push(`• Phần ${part.partIndex}/${part.totalParts}: ${up.fileUrl}`);
+                const cap = globalSocialPublisher.buildCaption(st.title, part.partIndex, part.totalParts, orientation === 'vertical' ? 'tiktok' : 'facebook');
+                await sendMediaFile(
+                  'sendVideo',
+                  'video',
+                  part.filePath,
+                  `${isPodcastMode ? '🎧 [Podcast Audio] ' : ''}${cap}\n(🎙️ ${voiceName} • ${ttsEngineUsed} • ${part.durationSec}s • Vietsub + QR)`
+                );
+              },
+            });
+            st.lastRenderedParts = batch.parts.map((p) => ({ partIndex: p.partIndex, totalParts: p.totalParts, filePath: p.filePath }));
             cleanupOldPipelineMedia(45);
             if (driveLinks.length > 0) {
-              await reply(`☁️ Đã lưu ${driveLinks.length} video vào Google Drive (ChinaVideo/Video_Da_Chinh_Sua):\n${driveLinks.join('\n')}`);
+              await reply(`☁️ Đã lưu ${driveLinks.length} phần vào Google Drive (ChinaVideo/Video_Da_Chinh_Sua):\n${driveLinks.join('\n')}`);
             }
             await reply(`💬 Bình luận 5 link bán hàng cho Facebook / YouTube:\n\n${affComment.text}`);
-            await showVideoPipelineBoard(st, `🎉 Hoàn tất ${isPodcastMode ? 'VIDEO PODCAST AUDIO' : 'TRỌN GÓI A → Z'} (${parts.length} phần)! Bấm **⏰ Hẹn giờ đăng mỗi 2 tiếng** để xếp lịch đăng tự động!`);
+            await showVideoPipelineBoard(
+              st,
+              `🎉 ĐÃ XONG HẾT TOÀN BỘ VIDEO (**${batch.parts.length} phần**, giọng random: **${batch.voiceName}**)! Bấm **⏰ Hẹn giờ đăng mỗi 2 tiếng** để xếp lịch toàn bộ ${batch.parts.length} phần!`
+            );
           } catch (err: any) {
             await reply(`❌ Lỗi khi chạy quy trình: ${err?.message}`);
           }
@@ -2468,11 +2463,11 @@ class AntigravityBotEngine {
           title: raw || fileName.replace(/\.[^.]+$/, ''),
           videoPath: outPath,
           durationSec: dur,
-          splitSeconds: 45,
+          splitSeconds: 150,
           addVietsub: true,
           blurBackground: true,
           ttsEngine: 'auto',
-          ttsVoice: 'khanh_vy',
+          ttsVoice: 'random',
           updatedAt: Date.now(),
         };
         this.videoPipelineByChat.set(chatKey, state);
