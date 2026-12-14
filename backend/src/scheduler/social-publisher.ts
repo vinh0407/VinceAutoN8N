@@ -6,8 +6,16 @@ import { globalWorkflowStore } from '../storage/store.js';
 import { globalMMOVault } from '../storage/mmo-vault.js';
 import { globalAccountsStore } from '../storage/accounts-store.js';
 import { deleteFileFromGoogleDrive } from '../utils/gdrive-storage.js';
+import { replaceAudioBrandSignature } from '../utils/video-pipeline.js';
 
-export type PublishPlatform = 'tiktok' | 'facebook' | 'youtube';
+export type PublishPlatform =
+  | 'tiktok'
+  | 'youtube_shorts'
+  | 'facebook_reels'
+  | 'facebook_full'
+  | 'youtube_full'
+  | 'facebook'
+  | 'youtube';
 
 export interface IScheduledVideoPost {
   id: string;
@@ -79,20 +87,30 @@ class SocialPublishScheduler {
   }
 
   buildCaption(title: string, partIndex: number, totalParts: number, platform: PublishPlatform): string {
-    const partTag = ` — Phần ${partIndex}/${totalParts}`;
-    const cleanTitle = title.slice(0, 120);
+    const isFull = platform === 'facebook_full' || platform === 'youtube_full' || partIndex === 0;
+    const partTag = isFull ? ' (FULL)' : ` — Phần ${partIndex}`;
+    const cleanTitle = replaceAudioBrandSignature(title).slice(0, 120);
     if (platform === 'tiktok') {
-      return `${cleanTitle}${partTag} | Tiểu Vinh review\n\n#xuhuong #ai #tieuvinhreview #reviewphim #viral`;
+      return `${cleanTitle}${partTag} | Vinh Vinh Audio\n\n#xuhuong #ai #vinhvinhaudio #podcast #viral`;
+    }
+    if (platform === 'youtube_shorts' || platform === 'facebook_reels') {
+      return (
+        `${cleanTitle}${partTag} | Vinh Vinh Audio\n\n` +
+        `👇 5 link sản phẩm ưu đãi ở phần bình luận bên dưới!\n` +
+        `#xuhuong #ai #vinhvinhaudio #shorts #reels`
+      );
     }
     return (
-      `${cleanTitle}${partTag} | Tiểu Vinh review\n\n` +
+      `${cleanTitle}${partTag} | Vinh Vinh Audio\n\n` +
       `👇 5 link sản phẩm ưu đãi ở phần bình luận bên dưới!\n` +
-      `#tieuvinhreview #xuhuong #ai`
+      `#vinhvinhaudio #podcast #xuhuong #ai`
     );
   }
 
   /**
-   * Schedule all approved video parts: Part 1 publishes IMMEDIATELY, subsequent parts 2 hours apart (+2h, +4h, ...)
+   * Schedule approved video parts:
+   * - YouTube (FULL) & Facebook (FULL): 1 single FULL video published IMMEDIATELY!
+   * - TikTok, YouTube Shorts & Facebook Reels: Phần 1 IMMEDIATELY, Phần 2 (+2h), Phần 3 (+4h)...
    */
   schedulePartsEvery2Hours(options: {
     chatId: string;
@@ -101,17 +119,50 @@ class SocialPublishScheduler {
     parts: Array<{ partIndex: number; totalParts: number; filePath: string; driveFileId?: string }>;
     platforms: PublishPlatform[];
     intervalHours?: number;
+    fullVideoPath?: string;
+    fullDriveFileId?: string;
   }): IScheduledVideoPost[] {
     const list = this.readAll();
     const intervalMs = Math.max(1, options.intervalHours || 2) * 60 * 60 * 1000;
-    const baseTime = Date.now(); // Part 1 publishes IMMEDIATELY, Part 2 in +2h, Part 3 in +4h...
+    const baseTime = Date.now();
     const created: IScheduledVideoPost[] = [];
     const affComment = this.buildFiveAffLinksComment();
+    const brandedTitle = replaceAudioBrandSignature(options.title);
 
+    const fullPlatforms = options.platforms.filter((p) => p === 'facebook_full' || p === 'youtube_full');
+    const shortPlatforms = options.platforms.filter((p) => p !== 'facebook_full' && p !== 'youtube_full');
+
+    // 1. Schedule 1 single FULL video for YouTube (FULL) & Facebook (FULL) — publishes IMMEDIATELY!
+    const effectiveFullPath = options.fullVideoPath || options.parts[0]?.filePath || '';
+    if (effectiveFullPath && fullPlatforms.length > 0) {
+      for (const plat of fullPlatforms) {
+        const job: IScheduledVideoPost = {
+          id: `pub_${uuidv4().slice(0, 8)}`,
+          chatId: options.chatId,
+          botToken: options.botToken,
+          platform: plat,
+          partIndex: 0, // 0 = FULL video
+          totalParts: 1,
+          title: brandedTitle,
+          caption: this.buildCaption(brandedTitle, 0, 1, plat),
+          commentText: affComment.text,
+          affLinks: affComment.urls,
+          videoPath: effectiveFullPath,
+          driveFileId: options.fullDriveFileId,
+          scheduledAt: new Date(baseTime).toISOString(),
+          status: 'scheduled',
+          createdAt: new Date().toISOString(),
+        };
+        list.push(job);
+        created.push(job);
+      }
+    }
+
+    // 2. Schedule short parts (Phần 1, Phần 2, Phần 3...) for TikTok, YouTube Shorts & Facebook Reels (+2h apart)
     for (let i = 0; i < options.parts.length; i++) {
       const part = options.parts[i];
       const scheduledIso = new Date(baseTime + i * intervalMs).toISOString();
-      for (const plat of options.platforms) {
+      for (const plat of shortPlatforms) {
         const job: IScheduledVideoPost = {
           id: `pub_${uuidv4().slice(0, 8)}`,
           chatId: options.chatId,
@@ -119,9 +170,9 @@ class SocialPublishScheduler {
           platform: plat,
           partIndex: part.partIndex,
           totalParts: part.totalParts,
-          title: options.title,
-          caption: this.buildCaption(options.title, part.partIndex, part.totalParts, plat),
-          commentText: plat === 'facebook' || plat === 'youtube' ? affComment.text : '',
+          title: brandedTitle,
+          caption: this.buildCaption(brandedTitle, part.partIndex, part.totalParts, plat),
+          commentText: plat === 'tiktok' ? '' : affComment.text,
           affLinks: affComment.urls,
           videoPath: part.filePath,
           driveFileId: part.driveFileId,
@@ -135,7 +186,7 @@ class SocialPublishScheduler {
     }
 
     this.writeAll(list);
-    // Immediately kick off Part 1 publishing!
+    // Immediately kick off FULL video + Part 1 publishing!
     void this.tick();
     return created;
   }
@@ -166,7 +217,8 @@ class SocialPublishScheduler {
     try {
       const form = new FormData();
       form.append('access_token', pageToken);
-      form.append('title', `${job.title} (Phần ${job.partIndex}/${job.totalParts})`);
+      const labelTag = job.partIndex === 0 ? '(FULL)' : `(Phần ${job.partIndex})`;
+      form.append('title', `${replaceAudioBrandSignature(job.title)} ${labelTag}`);
       form.append('description', job.caption);
       form.append('source', new Blob([fs.readFileSync(job.videoPath)], { type: 'video/mp4' }), path.basename(job.videoPath));
 
@@ -207,7 +259,9 @@ class SocialPublishScheduler {
         if (job.status !== 'scheduled') continue;
         if (new Date(job.scheduledAt).getTime() > now) continue;
 
-        if (job.platform === 'facebook') {
+        const isFbPlatform = job.platform === 'facebook' || job.platform === 'facebook_full' || job.platform === 'facebook_reels';
+        const partLabel = job.partIndex === 0 ? '(FULL)' : `— Phần ${job.partIndex}`;
+        if (isFbPlatform) {
           const fbRes = await this.publishToFacebookPage(job);
           if (fbRes.ok) {
             job.status = 'published';
@@ -217,10 +271,10 @@ class SocialPublishScheduler {
             const sheetSync = await globalMMOVault.syncRowToGoogleSheet('videoKoc', [
               job.id,
               new Date().toISOString(),
-              'facebook',
+              job.platform,
               fbRes.postUrl || '',
               affStr,
-              `${job.title} — Phần ${job.partIndex}/${job.totalParts}`,
+              `${job.title} ${partLabel}`,
               'Đã đăng & Đã xóa Drive',
             ]);
             job.loggedToSheet = sheetSync.synced;
@@ -236,7 +290,7 @@ class SocialPublishScheduler {
               .post(`https://api.telegram.org/bot${job.botToken}/sendMessage`, {
                 chat_id: job.chatId,
                 text:
-                  `✅ ĐÃ ĐĂNG FACEBOOK (Tiểu Vinh review): **${job.title} — Phần ${job.partIndex}/${job.totalParts}**!\n` +
+                  `✅ ĐÃ ĐĂNG **${job.platform.toUpperCase()}** (Tiểu Vinh review): **${job.title} ${partLabel}**!\n` +
                   `🔗 Link video: ${fbRes.postUrl}\n` +
                   `🛒 Đã tự bình luận ${(job.affLinks || []).length} link bán hàng Affiliate!\n` +
                   `📊 Cập nhật Google Sheet: ${job.loggedToSheet ? '✅ Đã ghi' : '⚠️ Chưa đồng bộ'}\n` +
@@ -259,7 +313,7 @@ class SocialPublishScheduler {
             job.platform,
             path.basename(job.videoPath),
             affStr,
-            `${job.title} — Phần ${job.partIndex}/${job.totalParts}`,
+            `${job.title} ${partLabel}`,
             'Đã đến giờ đăng',
           ]);
           job.loggedToSheet = sheetSync.synced;
@@ -275,7 +329,7 @@ class SocialPublishScheduler {
         // Send ready-to-publish notification with exact caption (#xuhuong #ai) & 5 Aff links comment
         const errNote = job.error ? `\n⚠️ Lý do chưa đăng tự động được: ${job.error}\n` : '';
         const msg =
-          `⏰ ĐẾN GIỜ ĐĂNG **${job.platform.toUpperCase()}** — **${job.title} — Phần ${job.partIndex}/${job.totalParts}**!\n${errNote}\n` +
+          `⏰ ĐẾN GIỜ ĐĂNG **${job.platform.toUpperCase()}** — **${job.title} ${partLabel}**!\n${errNote}\n` +
           `📝 Caption:\n${job.caption}` +
           (job.commentText ? `\n\n💬 Bình luận 5 link bán hàng:\n${job.commentText}` : '') +
           `\n\n📊 Google Sheet: ${job.loggedToSheet ? '✅ Đã cập nhật' : '—'} | 🗑️ Drive: ${job.deletedFromDrive ? '✅ Đã dọn' : '—'}`;

@@ -16,6 +16,8 @@ import {
   synthesizeVietnameseSpeech,
   renderFinalVideos,
   processFullVideoInChapters,
+  concatVideoPartsToFull,
+  replaceAudioBrandSignature,
   getMediaWorkDir,
   getQrDonatePath,
   getPodcastBgPath,
@@ -167,6 +169,10 @@ export interface IVideoPipelineState {
   ttsEngine: TtsEnginePreference;
   ttsVoice: string;
   lastRenderedParts?: Array<{ partIndex: number; totalParts: number; filePath: string; fileName?: string; driveFileId?: string; driveFileUrl?: string }>;
+  fullVideoPath?: string;
+  fullDriveFileId?: string;
+  fullDriveFileUrl?: string;
+  isPodcastMode?: boolean;
   approved?: boolean;
   selectedPlatforms?: PublishPlatform[];
   updatedAt: number;
@@ -922,35 +928,40 @@ class AntigravityBotEngine {
 
     const showApprovalPublishBoard = async (st: IVideoPipelineState, headerNote?: string) => {
       const parts = st.lastRenderedParts || [];
-      const plats: PublishPlatform[] = st.selectedPlatforms && st.selectedPlatforms.length > 0 ? st.selectedPlatforms : ['facebook', 'tiktok', 'youtube'];
+      const defaultPlats: PublishPlatform[] = ['facebook_full', 'youtube_full', 'tiktok', 'youtube_shorts', 'facebook_reels'];
+      const plats: PublishPlatform[] = st.selectedPlatforms && st.selectedPlatforms.length > 0 ? st.selectedPlatforms : defaultPlats;
       st.selectedPlatforms = plats;
-      const hasFb = plats.includes('facebook');
+      const hasFbFull = plats.includes('facebook_full');
+      const hasYtFull = plats.includes('youtube_full');
       const hasTt = plats.includes('tiktok');
-      const hasYt = plats.includes('youtube');
+      const hasYtShort = plats.includes('youtube_shorts');
+      const hasFbReels = plats.includes('facebook_reels');
       const driveFolderUrl = getChinaVideoDriveConfig().editedFolderUrl || getChinaVideoDriveConfig().rootFolderUrl;
       const driveLinks = parts
         .filter((p) => p.driveFileUrl)
-        .map((p) => `• Phần ${p.partIndex}/${p.totalParts}: ${p.driveFileUrl}`);
-      const chosenNames = [
-        hasFb ? 'Facebook (Tiểu Vinh review)' : '',
-        hasTt ? 'TikTok (@ct.na.ma)' : '',
-        hasYt ? 'YouTube (Thế Vinh)' : '',
-      ].filter(Boolean);
+        .map((p) => `• Phần ${p.partIndex}: ${p.driveFileUrl}`);
+      const brandedTitle = replaceAudioBrandSignature(st.title);
       await reply(
         `${headerNote ? `${headerNote}\n\n` : ''}` +
           `☁️ **ĐÃ DUYỆT & UP ${parts.length}/${parts.length} VIDEO LÊN GOOGLE DRIVE (Video_Da_Chinh_Sua)**\n` +
-          `• Video: **${st.title}** (${parts.length} phần)\n` +
+          `• Tiêu đề: **${brandedTitle}** (${parts.length} phần)\n` +
+          (st.fullDriveFileUrl ? `• Bản FULL (YouTube/Facebook): ${st.fullDriveFileUrl}\n` : '') +
           (driveLinks.length > 0 ? `${driveLinks.join('\n')}\n\n` : `• Thư mục Drive: ${driveFolderUrl}\n\n`) +
-          `📱 **Chọn các nền tảng muốn đăng** (chạm để bật/tắt):\n` +
-          `• Đang chọn: **${chosenNames.length > 0 ? chosenNames.join(' + ') : 'Chưa chọn kênh nào'}**\n\n` +
-          `👉 Bấm **🚀 Đăng Video 1/${parts.length} NGAY** để đăng ngay Phần 1 lên các nền tảng đã chọn, các phần sau tự hẹn giờ **+2 tiếng/phần** (đăng xong tự xóa Drive & ghi Google Sheet)!`,
+          `📱 **Chọn nền tảng đăng** (chạm để bật/tắt):\n` +
+          `• **Đăng FULL (1 video trọn bộ):** ${[hasYtFull ? 'YouTube FULL' : '', hasFbFull ? 'Facebook FULL' : ''].filter(Boolean).join(' + ') || 'Tắt'}\n` +
+          `• **Đăng Từng Phần (Phần 1, Phần 2...):** ${[hasTt ? 'TikTok' : '', hasYtShort ? 'YT Shorts' : '', hasFbReels ? 'FB Reels' : ''].filter(Boolean).join(' + ') || 'Tắt'}\n\n` +
+          `👉 Bấm **🚀 Đăng Ngay & Hẹn Giờ** để đăng ngay bản FULL (YT/FB) + Phần 1 (TikTok/Shorts/Reels), các phần sau tự cách nhau **+2 tiếng**!`,
         [
           [
-            { text: `${hasFb ? '✅' : '⬜'} Facebook`, callback_data: 'ag:vp_plat:facebook' },
-            { text: `${hasTt ? '✅' : '⬜'} TikTok`, callback_data: 'ag:vp_plat:tiktok' },
-            { text: `${hasYt ? '✅' : '⬜'} YouTube`, callback_data: 'ag:vp_plat:youtube' },
+            { text: `${hasYtFull ? '✅' : '⬜'} YouTube (FULL)`, callback_data: 'ag:vp_plat:youtube_full' },
+            { text: `${hasFbFull ? '✅' : '⬜'} Facebook (FULL)`, callback_data: 'ag:vp_plat:facebook_full' },
           ],
-          [{ text: `🚀 Đăng Video 1/${parts.length} NGAY & Hẹn giờ (+2h/phần)`, callback_data: 'ag:vp_schedule_2h' }],
+          [
+            { text: `${hasTt ? '✅' : '⬜'} TikTok (Phần)`, callback_data: 'ag:vp_plat:tiktok' },
+            { text: `${hasYtShort ? '✅' : '⬜'} YT Shorts`, callback_data: 'ag:vp_plat:youtube_shorts' },
+            { text: `${hasFbReels ? '✅' : '⬜'} FB Reels`, callback_data: 'ag:vp_plat:facebook_reels' },
+          ],
+          [{ text: `🚀 Đăng FULL + Phần 1 NGAY & Hẹn giờ (+2h/phần)`, callback_data: 'ag:vp_schedule_2h' }],
           [{ text: '☁️ Mở Drive Video_Da_Chinh_Sua', url: driveFolderUrl }],
         ]
       );
@@ -1974,22 +1985,30 @@ class AntigravityBotEngine {
             await reply('⚠️ Chưa có video thành phẩm nào để duyệt. Hãy chạy quy trình tạo video trước nhé!');
             return true;
           }
-          await answerCb('Đang duyệt & up toàn bộ lên Drive...');
-          await reply(`✅ ĐÃ DUYỆT **${parts.length} phần**! Đang upload toàn bộ lên Google Drive \`ChinaVideo/Video_Da_Chinh_Sua\`...`);
-          const driveLinks: string[] = [];
+          await answerCb('Đang duyệt, ghép bản FULL & up Drive...');
+          await reply(`✅ ĐÃ DUYỆT **${parts.length} phần**! Đang ghép bản FULL (cho YouTube/Facebook) và upload toàn bộ lên Google Drive \`ChinaVideo/Video_Da_Chinh_Sua\`...`);
+          const safeTitle = replaceAudioBrandSignature(st.title).replace(/[^\p{L}\p{N}\s_-]/gu, '').trim().slice(0, 45) || 'VinhVinhAudio';
+          // Concat all approved parts into 1 single FULL video for YouTube (FULL) & Facebook (FULL)
+          const fullPath = await concatVideoPartsToFull(parts.map((p) => p.filePath), `${safeTitle}_FULL`);
+          if (fullPath) {
+            st.fullVideoPath = fullPath;
+            const upFull = await uploadVideoToGoogleDrive(fullPath, 'Video_Da_Chinh_Sua', `${safeTitle}_FULL.mp4`).catch(() => ({ uploaded: false } as any));
+            if (upFull?.uploaded) {
+              st.fullDriveFileId = upFull.fileId;
+              st.fullDriveFileUrl = upFull.fileUrl;
+            }
+          }
           for (const p of parts) {
-            const safeTitle = st.title.replace(/[^\p{L}\p{N}\s_-]/gu, '').trim().slice(0, 45) || 'Video';
-            const uploadName = `${safeTitle}_Phan_${p.partIndex}of${p.totalParts}.mp4`;
+            const uploadName = `${safeTitle}_Phan_${p.partIndex}.mp4`;
             const up = await uploadVideoToGoogleDrive(p.filePath, 'Video_Da_Chinh_Sua', uploadName).catch(() => ({ uploaded: false } as any));
             if (up?.uploaded) {
               p.driveFileId = up.fileId;
               p.driveFileUrl = up.fileUrl;
-              driveLinks.push(`• Phần ${p.partIndex}/${p.totalParts}: ${up.fileUrl}`);
             }
           }
           st.approved = true;
           if (!st.selectedPlatforms || st.selectedPlatforms.length === 0) {
-            st.selectedPlatforms = ['facebook', 'tiktok', 'youtube'];
+            st.selectedPlatforms = ['facebook_full', 'youtube_full', 'tiktok', 'youtube_shorts', 'facebook_reels'];
           }
           st.updatedAt = Date.now();
           await showApprovalPublishBoard(st);
@@ -1998,8 +2017,13 @@ class AntigravityBotEngine {
 
         if (action === 'vp_plat') {
           const targetPlat = val as PublishPlatform;
-          if (['facebook', 'tiktok', 'youtube'].includes(targetPlat)) {
-            const cur = new Set<PublishPlatform>(st.selectedPlatforms && st.selectedPlatforms.length > 0 ? st.selectedPlatforms : ['facebook', 'tiktok', 'youtube']);
+          const allowed: PublishPlatform[] = ['facebook_full', 'youtube_full', 'tiktok', 'youtube_shorts', 'facebook_reels', 'facebook', 'youtube'];
+          if (allowed.includes(targetPlat)) {
+            const cur = new Set<PublishPlatform>(
+              st.selectedPlatforms && st.selectedPlatforms.length > 0
+                ? st.selectedPlatforms
+                : ['facebook_full', 'youtube_full', 'tiktok', 'youtube_shorts', 'facebook_reels']
+            );
             if (cur.has(targetPlat)) {
               cur.delete(targetPlat);
             } else {
@@ -2008,7 +2032,7 @@ class AntigravityBotEngine {
             st.selectedPlatforms = Array.from(cur);
             st.updatedAt = Date.now();
             await answerCb(`Đã ${cur.has(targetPlat) ? 'BẬT' : 'TẮT'} ${targetPlat.toUpperCase()}`);
-            await showApprovalPublishBoard(st, `🔄 Đã cập nhật kênh đăng: **${st.selectedPlatforms.map((p) => p.toUpperCase()).join(' + ') || 'Chưa chọn'}**`);
+            await showApprovalPublishBoard(st, `🔄 Đã cập nhật kênh đăng!`);
           }
           return true;
         }
@@ -2043,18 +2067,27 @@ class AntigravityBotEngine {
           const scheduled = globalSocialPublisher.schedulePartsEvery2Hours({
             chatId: chatKey,
             botToken,
-            title: st.title,
+            title: replaceAudioBrandSignature(st.title),
             parts: partsToSchedule,
             platforms: chosenPlatforms,
             intervalHours: 2,
+            fullVideoPath: st.fullVideoPath,
+            fullDriveFileId: st.fullDriveFileId,
           });
           const affInfo = globalSocialPublisher.buildFiveAffLinksComment();
-          const stride = chosenPlatforms.length;
-          const lines = partsToSchedule.map((p, idx) => {
-            const job = scheduled[idx * stride];
-            const when = idx === 0 ? 'ĐĂNG NGAY LẬP TỨC' : job ? this.formatVNTime(job.scheduledAt) : `+${idx * 2}h`;
-            return `• **${st.title.slice(0, 45)} — Phần ${p.partIndex}/${p.totalParts}**: ⏰ ${when}`;
-          });
+          const branded = replaceAudioBrandSignature(st.title).slice(0, 50);
+          const fullPlats = chosenPlatforms.filter((p) => p === 'facebook_full' || p === 'youtube_full');
+          const shortPlats = chosenPlatforms.filter((p) => p !== 'facebook_full' && p !== 'youtube_full');
+          const lines: string[] = [];
+          if (fullPlats.length > 0) {
+            lines.push(`• **${branded} (FULL)** [${fullPlats.join(' + ').toUpperCase()}]: ⏰ ĐĂNG NGAY LẬP TỨC`);
+          }
+          if (shortPlats.length > 0) {
+            partsToSchedule.forEach((p, idx) => {
+              const when = idx === 0 ? 'ĐĂNG NGAY LẬP TỨC' : `+${idx * 2} tiếng`;
+              lines.push(`• **${branded} — Phần ${p.partIndex}** [${shortPlats.join(' + ').toUpperCase()}]: ⏰ ${when}`);
+            });
+          }
           await answerCb(`Đang đăng Phần 1/${partsToSchedule.length} liền!`);
           await reply(
             `🚀 **ĐÃ KÍCH HOẠT ĐĂNG VIDEO 1/${partsToSchedule.length} NGAY & HẸN GIỜ (+2H/PHẦN)!**\n` +

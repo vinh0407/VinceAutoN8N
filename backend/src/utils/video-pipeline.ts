@@ -876,19 +876,46 @@ export function detectVietnameseLanguage(text: string): boolean {
   return vnDiacritics >= 4 || /\b(không|của|được|những|người|video này|lồng tiếng|review|phim)\b/i.test(sample);
 }
 
-export function sanitizeVietnameseCredits(text: string): { cleaned: string; replacedCount: number } {
-  let out = text;
-  let replacedCount = 0;
+/**
+ * Replace any third-party "... Audio" channel signature (e.g., "Xuân Xuân Audio", "Cuốn Audio", "Góc Audio", etc.)
+ * with "Vinh Vinh Audio" in titles, captions, transcripts, and subtitles.
+ */
+export function replaceAudioBrandSignature(text: string): string {
+  if (!text) return text;
+  const stopWords = new Set([
+    'với', 'của', 'từ', 'tại', 'trên', 'bởi', 'là', 'về', 'trong', 'cho', 'đến', 'tới', 'cùng', 'và', 'hay', 'hoặc',
+    'kênh', 'chế', 'độ', 'video', 'file', 'podcast', 'track', 'tách', 'bản', 'âm', 'thanh', 'nguồn', 'nền', 'nghe', 'xem',
+  ]);
+  // Split around occurrences of "Audio" and replace only the 1-3 brand words immediately preceding "Audio"
+  return text.replace(/([\p{L}\p{N}]+(?:\s+[\p{L}\p{N}]+){0,4})\s+audio\b/giu, (fullMatch, before: string) => {
+    const tokens = before.trim().split(/\s+/);
+    let cut = tokens.length;
+    while (cut > 0 && tokens.length - cut < 3) {
+      const w = tokens[cut - 1].toLowerCase();
+      if (stopWords.has(w)) break;
+      cut--;
+    }
+    const keptPrefix = tokens.slice(0, cut).join(' ');
+    const brandTokens = tokens.slice(cut);
+    if (brandTokens.length === 0) return fullMatch;
+    if (brandTokens.join(' ').toLowerCase() === 'vinh vinh') return fullMatch;
+    return `${keptPrefix ? `${keptPrefix} ` : ''}Vinh Vinh Audio`;
+  });
+}
+
+export function sanitizeVietnameseCredits(text: string, brandName = 'Vinh Vinh Audio'): { cleaned: string; replacedCount: number } {
+  let out = replaceAudioBrandSignature(text);
+  let replacedCount = out !== text ? 1 : 0;
   const patterns: Array<[RegExp, string]> = [
-    [/(video\s+này\s+(?:được\s+)?(?:lồng\s+tiếng|thuyết\s+minh|dịch|vietsub|biên\s+tập|review|sản\s+xuất|thực\s+hiện)(?:\s*(?:,|và)\s*(?:lồng\s+tiếng|thuyết\s+minh|dịch|vietsub|biên\s+tập|review))*\s+(?:bởi|của|từ)\s+)[^\n.!?,;]{1,65}/gi, '$1Tiểu Vinh review'],
-    [/((?:lồng\s+tiếng|thuyết\s+minh|dịch\s+thuật|vietsub|subteam|biên\s+tập|review)\s+(?:và\s+dịch\s+)?(?:bởi|by|của|từ)\s+)[^\n.!?,;]{1,55}/gi, '$1Tiểu Vinh review'],
-    [/((?:chào\s+mừng|xin\s+chào)[^\n.!?]{0,40}(?:đến\s+với|tới)\s+kênh\s+)[^\n.!?,;]{1,50}/gi, '$1Tiểu Vinh review'],
-    [/(đăng\s+ký\s+kênh\s+)[^\n.!?,;]{1,45}/gi, '$1Tiểu Vinh review'],
+    [/(video\s+này\s+(?:được\s+)?(?:lồng\s+tiếng|thuyết\s+minh|dịch|vietsub|biên\s+tập|review|sản\s+xuất|thực\s+hiện)(?:\s*(?:,|và)\s*(?:lồng\s+tiếng|thuyết\s+minh|dịch|vietsub|biên\s+tập|review))*\s+(?:bởi|của|từ)\s+)[^\n.!?,;]{1,65}/gi, `$1${brandName}`],
+    [/((?:lồng\s+tiếng|thuyết\s+minh|dịch\s+thuật|vietsub|subteam|biên\s+tập|review)\s+(?:và\s+dịch\s+)?(?:bởi|by|của|từ)\s+)[^\n.!?,;]{1,55}/gi, `$1${brandName}`],
+    [/((?:chào\s+mừng|xin\s+chào)[^\n.!?]{0,40}(?:đến\s+với|tới)\s+kênh\s+)[^\n.!?,;]{1,50}/gi, `$1${brandName}`],
+    [/(đăng\s+ký\s+kênh\s+)[^\n.!?,;]{1,45}/gi, `$1${brandName}`],
   ];
-  for (const [rx, rep] of patterns) {
+  for (const [rx] of patterns) {
     out = out.replace(rx, (...args) => {
       replacedCount++;
-      return `${args[1]}Tiểu Vinh review`;
+      return `${args[1]}${brandName}`;
     });
   }
   return { cleaned: out, replacedCount };
@@ -897,37 +924,38 @@ export function sanitizeVietnameseCredits(text: string): { cleaned: string; repl
 /**
  * Step 4: AI Rewrite & Vietnamese Localization (Sửa đổi văn bản)
  * - Foreign audio (Chinese/English/Korean/Japanese...): translates to natural Vietnamese & polishes for dubbing/Vietsub.
- * - Vietnamese audio: removes old translator/dubber/channel credits and replaces with "Tiểu Vinh review".
+ * - Vietnamese audio: removes old channel/audio signature ("Xuân Xuân Audio", "Cuốn Audio"...) & replaces with "Vinh Vinh Audio".
  */
 export async function rewriteScriptWithAI(
   transcript: string,
-  instruction?: string
+  instruction?: string,
+  brandName = 'Vinh Vinh Audio'
 ): Promise<string> {
   const isVietnamese = detectVietnameseLanguage(transcript);
-  const pre = isVietnamese ? sanitizeVietnameseCredits(transcript) : { cleaned: transcript, replacedCount: 0 };
+  const pre = isVietnamese ? sanitizeVietnameseCredits(transcript, brandName) : { cleaned: replaceAudioBrandSignature(transcript), replacedCount: 0 };
   const effectiveInstruction =
     instruction ||
     (isVietnamese
-      ? 'Đây là bản gỡ băng tiếng Việt. Hãy giữ nguyên nội dung chính, xóa sạch mọi tên kênh/người dịch/nhóm lồng tiếng cũ (như "video này lồng tiếng bởi...", "dịch bởi...", "kênh ...") và đổi toàn bộ thành "Tiểu Vinh review". Viết lại câu chữ trôi chảy, tự nhiên để AI lồng tiếng lại và gắn Vietsub.'
-      : 'Dịch sát nghĩa và tự nhiên sang tiếng Việt (nếu là tiếng Trung/Anh/Hàn/Nhật), biên tập thành kịch bản lồng tiếng review/kể chuyện cuốn hút cho TikTok/YouTube/Facebook, nếu có câu giới thiệu kênh thì dùng tên "Tiểu Vinh review".');
+      ? `Đây là bản gỡ băng tiếng Việt. Hãy giữ nguyên nội dung chính, xóa sạch mọi tên kênh/signature cũ (như "Xuân Xuân Audio", "Cuốn Audio", "video này lồng tiếng bởi...", "dịch bởi...", "kênh ...") và đổi toàn bộ thành "${brandName}". Viết lại câu chữ trôi chảy, tự nhiên để AI lồng tiếng lại và gắn Vietsub.`
+      : `Dịch sát nghĩa và tự nhiên sang tiếng Việt (nếu là tiếng Trung/Anh/Hàn/Nhật), biên tập thành kịch bản lồng tiếng review/kể chuyện cuốn hút cho TikTok/YouTube/Facebook, nếu có câu giới thiệu kênh thì dùng tên "${brandName}".`);
 
   const aiRes = await globalAIRouter.routeAndExecute(
     [
       {
         role: 'system',
         content:
-          'Bạn là biên kịch & dịch giả lồng tiếng chuyên nghiệp cho kênh "Tiểu Vinh review". Chỉ trả về ĐÚNG phần lời thoại tiếng Việt hoàn chỉnh để đọc TTS và tạo phụ đề Vietsub (KHÔNG giải thích, KHÔNG mở đầu kiểu "Đây là bản dịch:", KHÔNG dùng markdown hay ký hiệu lạ). Nếu thấy bất kỳ tên kênh/nhóm dịch/người lồng tiếng khác trong văn bản gốc, BẮT BUỘC đổi thành "Tiểu Vinh review".',
+          `Bạn là biên kịch & dịch giả lồng tiếng chuyên nghiệp cho kênh "${brandName}". Chỉ trả về ĐÚNG phần lời thoại tiếng Việt hoàn chỉnh để đọc TTS và tạo phụ đề Vietsub (KHÔNG giải thích, KHÔNG mở đầu kiểu "Đây là bản dịch:", KHÔNG dùng markdown hay ký hiệu lạ). Nếu thấy bất kỳ tên kênh/audio/nhóm dịch/người lồng tiếng khác trong văn bản gốc (VD: Xuân Xuân Audio, Cuốn Audio...), BẮT BUỘC đổi thành "${brandName}".`,
       },
       {
         role: 'user',
-        content: `Yêu cầu xử lý: ${effectiveInstruction}\n\nVăn bản gốc từ video:\n${pre.cleaned.slice(0, 6000)}`,
+        content: `Yêu cầu xử lý: ${effectiveInstruction}\n\nVăn bản gốc từ video:\n${pre.cleaned.slice(0, 8000)}`,
       },
     ],
     'auto',
     'agy',
-    { temperature: 0.4, timeoutMs: 20000 }
+    { temperature: 0.4, timeoutMs: 25000 }
   );
-  return aiRes.text.trim();
+  return sanitizeVietnameseCredits(aiRes.text.trim(), brandName).cleaned;
 }
 
 function splitTextForTts(text: string, maxLen = 175): string[] {
@@ -1795,4 +1823,35 @@ export async function processFullVideoInChapters(options: {
     voiceName: chosenVoiceObj.label,
     totalDurationSec,
   };
+}
+
+/**
+ * Concatenate all approved short parts (Part 1, Part 2, ...) into 1 single FULL MP4 for YouTube (FULL) & Facebook (FULL)
+ */
+export async function concatVideoPartsToFull(partPaths: string[], outNamePrefix = 'full_podcast'): Promise<string | null> {
+  const valid = partPaths.filter((p) => p && fs.existsSync(p));
+  if (valid.length === 0) return null;
+  if (valid.length === 1) return valid[0];
+  const dir = getMediaWorkDir();
+  const stamp = Date.now();
+  const listFile = path.join(dir, `concat_full_${stamp}.txt`);
+  const outPath = path.join(dir, `${outNamePrefix}_${stamp}.mp4`);
+  fs.writeFileSync(
+    listFile,
+    valid.map((p) => `file '${path.resolve(p).replace(/\\/g, '/').replace(/'/g, "'\\''")}'`).join('\n'),
+    'utf-8'
+  );
+  try {
+    await execFileAsync(
+      getFfmpegBin(),
+      ['-y', '-loglevel', 'error', '-f', 'concat', '-safe', '0', '-i', listFile, '-c', 'copy', '-movflags', '+faststart', outPath],
+      { timeout: 180000, maxBuffer: 20 * 1024 * 1024 }
+    );
+    if (fs.existsSync(outPath) && fs.statSync(outPath).size > 10_000) return outPath;
+    return null;
+  } catch {
+    return null;
+  } finally {
+    try { if (fs.existsSync(listFile)) fs.unlinkSync(listFile); } catch { /* ignore */ }
+  }
 }
