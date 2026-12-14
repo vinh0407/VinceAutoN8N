@@ -181,7 +181,7 @@ export interface IVideoPipelineState {
 class AntigravityBotEngine {
   private pendingInput = new Map<
     string,
-    { type: 'editcode' | 'createfile' | 'set_title' | 'studio_image' | 'studio_video' | 'aff_link' | 'video_link' | 'vp_manual_edit' | 'qr_upload' | 'vp_custom_minutes'; expiresAt: number }
+    { type: 'editcode' | 'createfile' | 'set_title' | 'studio_image' | 'studio_video' | 'aff_link' | 'video_link' | 'vp_manual_edit' | 'qr_upload' | 'vp_custom_minutes' | 'cfg_proxy' | 'cfg_yt_api' | 'cfg_tt_api'; expiresAt: number }
   >();
   private videoPipelineByChat = new Map<string, IVideoPipelineState>();
   private studioJobs: IStudioJob[] = [];
@@ -840,6 +840,9 @@ class AntigravityBotEngine {
               { text: '🎥 Tạo Video AI', callback_data: 'ag:studio_video' },
               { text: '🎨 Tạo Ảnh AI', callback_data: 'ag:studio_image' },
               { text: '🎞️ Model AI', callback_data: 'ag:vid_models' },
+            ],
+            [
+              { text: '⚙️ Cài Proxy / API 24/7 (YouTube & TikTok)', callback_data: 'ag:cfg_cloud_menu' },
             ],
           ]
         );
@@ -1825,6 +1828,60 @@ class AntigravityBotEngine {
         );
         return true;
       }
+      if (action === 'cfg_cloud_menu') {
+        const creds = globalWorkflowStore.getCredentials() || {};
+        const hasProxy = Boolean(creds.YT_PROXY_URL || process.env.YT_PROXY_URL);
+        const hasYtApi = Boolean(
+          (creds.YOUTUBE_CLIENT_ID || process.env.YOUTUBE_CLIENT_ID) &&
+            (creds.YOUTUBE_CLIENT_SECRET || process.env.YOUTUBE_CLIENT_SECRET) &&
+            (creds.YOUTUBE_REFRESH_TOKEN || process.env.YOUTUBE_REFRESH_TOKEN)
+        );
+        const hasTtApi = Boolean(creds.TIKTOK_ACCESS_TOKEN || process.env.TIKTOK_ACCESS_TOKEN);
+        await answerCb('Cài đặt Cloud 24/7');
+        await reply(
+          `⚙️ **CÀI ĐẶT PROXY & API ĐĂNG 24/7 (TẮT MÁY VẪN CHẠY)**\n` +
+            `• 🌐 Proxy YouTube (\`YT_PROXY_URL\`): ${hasProxy ? '✅ Đã cài' : '⬜ Chưa cài'}\n` +
+            `• 📺 YouTube Data API v3 (0đ — Đăng FULL & Shorts): ${hasYtApi ? '✅ Đã cài' : '⬜ Chưa cài'}\n` +
+            `• 🎵 TikTok Content API (Đẩy Bản nháp điện thoại): ${hasTtApi ? '✅ Đã cài' : '⬜ Chưa cài'}\n` +
+            `• 📘 Facebook Fanpage (Tiểu Vinh review): ✅ Đã cài sẵn\n\n` +
+            `👉 Chọn mục bên dưới để dán cấu hình (tự lưu mã hóa lên Cloud Backup):`,
+          [
+            [{ text: `🌐 ${hasProxy ? 'Đổi' : 'Cài'} Proxy YouTube (Fake IP VN)`, callback_data: 'ag:cfg_proxy' }],
+            [{ text: `📺 ${hasYtApi ? 'Đổi' : 'Cài'} YouTube Data API v3`, callback_data: 'ag:cfg_yt_api' }],
+            [{ text: `🎵 ${hasTtApi ? 'Đổi' : 'Cài'} TikTok API Token`, callback_data: 'ag:cfg_tt_api' }],
+            [{ text: '🏠 Menu chính', callback_data: 'ag:menu' }],
+          ]
+        );
+        return true;
+      }
+      if (action === 'cfg_proxy') {
+        this.pendingInput.set(chatKey, { type: 'cfg_proxy', expiresAt: Date.now() + 15 * 60 * 1000 });
+        await answerCb('Nhập Proxy YouTube');
+        await reply(
+          `🌐 Dán địa chỉ **Proxy IP Việt Nam** vào đây:\n` +
+            `• Mẫu: \`http://user:pass@ip:port\` hoặc \`socks5://user:pass@ip:port\`\n` +
+            `• Gõ \`off\` nếu muốn tắt Proxy.`
+        );
+        return true;
+      }
+      if (action === 'cfg_yt_api') {
+        this.pendingInput.set(chatKey, { type: 'cfg_yt_api', expiresAt: Date.now() + 15 * 60 * 1000 });
+        await answerCb('Nhập YouTube Data API v3');
+        await reply(
+          `📺 Dán **YouTube Data API v3** theo đúng mẫu 3 phần ngăn cách bởi dấu \`|\`:\n` +
+            `\`CLIENT_ID | CLIENT_SECRET | REFRESH_TOKEN\`\n\n` +
+            `(Tạo miễn phí 0đ tại Google Cloud Console → YouTube Data API v3 → OAuth Playground để lấy Refresh Token.)`
+        );
+        return true;
+      }
+      if (action === 'cfg_tt_api') {
+        this.pendingInput.set(chatKey, { type: 'cfg_tt_api', expiresAt: Date.now() + 15 * 60 * 1000 });
+        await answerCb('Nhập TikTok API Token');
+        await reply(
+          `🎵 Dán **TikTok Access Token** (\`TIKTOK_ACCESS_TOKEN\` từ TikTok for Developers — scope \`video.upload\`) vào đây để tự đẩy video vào Bản nháp TikTok trên điện thoại 24/7:`
+        );
+        return true;
+      }
       if (action === 'qr_upload_mode') {
         this.pendingInput.set(chatKey, { type: 'qr_upload', expiresAt: Date.now() + 15 * 60 * 1000 });
         await answerCb('Gửi ảnh Mã QR');
@@ -2496,6 +2553,52 @@ class AntigravityBotEngine {
             `✅ Bước 1: **${chosenLabel}**!\n⚙️ **BƯỚC 2:** Chọn thông số rồi bấm chạy — bot sẽ gửi hết **${estCount}/${estCount} video** cho bạn xem rồi mới hiện nút **✅ Duyệt**:`
           );
         }
+        return true;
+      }
+      if (pending.type === 'cfg_proxy') {
+        const valClean = raw.trim();
+        const nextVal = /^off$/i.test(valClean) ? '' : valClean;
+        globalWorkflowStore.setCredentials({ YT_PROXY_URL: nextVal });
+        process.env.YT_PROXY_URL = nextVal;
+        void globalCloudBackup.push();
+        await reply(
+          nextVal
+            ? `✅ Đã lưu **Proxy YouTube (\`YT_PROXY_URL\`)** & đồng bộ Cloud Backup!\nTừ giờ tải YouTube trên Cloud sẽ đi qua Proxy này.`
+            : `✅ Đã tắt **Proxy YouTube**.`,
+          [[{ text: '⚙️ Xem Cài đặt 24/7', callback_data: 'ag:cfg_cloud_menu' }, { text: '🏠 Menu', callback_data: 'ag:menu' }]]
+        );
+        return true;
+      }
+      if (pending.type === 'cfg_yt_api') {
+        const segs = raw.split('|').map((s) => s.trim()).filter(Boolean);
+        if (segs.length < 3) {
+          await reply('⚠️ Chưa đủ 3 phần! Hãy gửi đúng mẫu: `CLIENT_ID | CLIENT_SECRET | REFRESH_TOKEN`');
+          return true;
+        }
+        globalWorkflowStore.setCredentials({
+          YOUTUBE_CLIENT_ID: segs[0],
+          YOUTUBE_CLIENT_SECRET: segs[1],
+          YOUTUBE_REFRESH_TOKEN: segs[2],
+        });
+        process.env.YOUTUBE_CLIENT_ID = segs[0];
+        process.env.YOUTUBE_CLIENT_SECRET = segs[1];
+        process.env.YOUTUBE_REFRESH_TOKEN = segs[2];
+        void globalCloudBackup.push();
+        await reply(
+          `✅ Đã lưu **YouTube Data API v3** & đồng bộ Cloud Backup!\nTừ giờ bot tự đăng **YouTube FULL & YouTube Shorts** 24/7 kể cả khi tắt laptop!`,
+          [[{ text: '⚙️ Xem Cài đặt 24/7', callback_data: 'ag:cfg_cloud_menu' }, { text: '🏠 Menu', callback_data: 'ag:menu' }]]
+        );
+        return true;
+      }
+      if (pending.type === 'cfg_tt_api') {
+        const tok = raw.trim();
+        globalWorkflowStore.setCredentials({ TIKTOK_ACCESS_TOKEN: tok });
+        process.env.TIKTOK_ACCESS_TOKEN = tok;
+        void globalCloudBackup.push();
+        await reply(
+          `✅ Đã lưu **TikTok Content Posting API Token** & đồng bộ Cloud Backup!\nTừ giờ bot tự đẩy video thẳng vào **Bản nháp (Inbox/Draft)** trên app TikTok điện thoại 24/7!`,
+          [[{ text: '⚙️ Xem Cài đặt 24/7', callback_data: 'ag:cfg_cloud_menu' }, { text: '🏠 Menu', callback_data: 'ag:menu' }]]
+        );
         return true;
       }
       if (pending.type === 'qr_upload') {

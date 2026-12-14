@@ -267,6 +267,166 @@ class SocialPublishScheduler {
     }
   }
 
+  private async publishToYouTubeDataApi(job: IScheduledVideoPost): Promise<{ ok: boolean; postUrl?: string; error?: string; notConfigured?: boolean }> {
+    const creds = globalWorkflowStore.getCredentials() || {};
+    const clientId = String(creds.YOUTUBE_CLIENT_ID || process.env.YOUTUBE_CLIENT_ID || '').trim();
+    const clientSecret = String(creds.YOUTUBE_CLIENT_SECRET || process.env.YOUTUBE_CLIENT_SECRET || '').trim();
+    const refreshToken = String(creds.YOUTUBE_REFRESH_TOKEN || process.env.YOUTUBE_REFRESH_TOKEN || '').trim();
+    if (!clientId || !clientSecret || !refreshToken) {
+      return { ok: false, notConfigured: true, error: 'Chưa cấu hình YouTube Data API v3 (YOUTUBE_CLIENT_ID / SECRET / REFRESH_TOKEN)' };
+    }
+    if (!job.videoPath || !fs.existsSync(job.videoPath)) {
+      return { ok: false, error: `Không tìm thấy file video: ${path.basename(job.videoPath || '')}` };
+    }
+
+    try {
+      // 1. Exchange refresh_token -> fresh access_token
+      const tokRes = await axios.post(
+        'https://oauth2.googleapis.com/token',
+        new URLSearchParams({
+          client_id: clientId,
+          client_secret: clientSecret,
+          refresh_token: refreshToken,
+          grant_type: 'refresh_token',
+        }).toString(),
+        { headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, timeout: 15000 }
+      );
+      const accessToken = String(tokRes.data?.access_token || '').trim();
+      if (!accessToken) return { ok: false, error: 'Không lấy được YouTube OAuth access_token' };
+
+      const isShorts = job.platform === 'youtube_shorts';
+      const labelTag = job.partIndex === 0 ? '(FULL)' : `— Phần ${job.partIndex}`;
+      const rawTitle = `${replaceAudioBrandSignature(job.title)} ${labelTag}${isShorts ? ' #Shorts' : ''}`;
+      const videoTitle = rawTitle.slice(0, 98);
+      const description = job.commentText ? `${job.caption}\n\n${job.commentText}` : job.caption;
+      const videoBuf = fs.readFileSync(job.videoPath);
+
+      // 2. Initiate Resumable Upload
+      const initRes = await axios.post(
+        'https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status',
+        {
+          snippet: {
+            title: videoTitle,
+            description: description.slice(0, 4800),
+            tags: ['vinhvinhaudio', 'podcast', 'xuhuong', 'ai', ...(isShorts ? ['shorts'] : [])],
+            categoryId: '24',
+          },
+          status: {
+            privacyStatus: 'public',
+            selfDeclaredMadeForKids: false,
+          },
+        },
+        {
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/json; charset=UTF-8',
+            'X-Upload-Content-Length': String(videoBuf.length),
+            'X-Upload-Content-Type': 'video/mp4',
+          },
+          timeout: 20000,
+        }
+      );
+      const uploadUrl = String(initRes.headers?.location || '').trim();
+      if (!uploadUrl) return { ok: false, error: 'YouTube API không trả về Resumable Upload URL' };
+
+      // 3. Upload MP4 binary
+      const upRes = await axios.put(uploadUrl, videoBuf, {
+        headers: { 'Content-Type': 'video/mp4', 'Content-Length': String(videoBuf.length) },
+        timeout: 300000,
+        maxBodyLength: Infinity,
+        maxContentLength: Infinity,
+      });
+      const videoId = String(upRes.data?.id || '').trim();
+      if (!videoId) return { ok: false, error: 'YouTube API không trả về Video ID sau khi upload' };
+
+      // 4. Auto-comment 5 Affiliate links under the YouTube video
+      if (job.commentText) {
+        await axios
+          .post(
+            'https://www.googleapis.com/youtube/v3/commentThreads?part=snippet',
+            {
+              snippet: {
+                videoId,
+                topLevelComment: { snippet: { textOriginal: job.commentText } },
+              },
+            },
+            { headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' }, timeout: 15000 }
+          )
+          .catch(() => undefined);
+      }
+
+      return {
+        ok: true,
+        postUrl: isShorts ? `https://www.youtube.com/shorts/${videoId}` : `https://youtu.be/${videoId}`,
+      };
+    } catch (err: any) {
+      return { ok: false, error: err?.response?.data?.error?.message || err?.message || 'YouTube Data API v3 upload error' };
+    }
+  }
+
+  private async publishToTikTokContentApi(job: IScheduledVideoPost): Promise<{ ok: boolean; postUrl?: string; error?: string; notConfigured?: boolean }> {
+    const creds = globalWorkflowStore.getCredentials() || {};
+    const accessToken = String(creds.TIKTOK_ACCESS_TOKEN || process.env.TIKTOK_ACCESS_TOKEN || '').trim();
+    if (!accessToken) {
+      return { ok: false, notConfigured: true, error: 'Chưa cấu hình TIKTOK_ACCESS_TOKEN (TikTok Content Posting API)' };
+    }
+    if (!job.videoPath || !fs.existsSync(job.videoPath)) {
+      return { ok: false, error: `Không tìm thấy file video: ${path.basename(job.videoPath || '')}` };
+    }
+
+    try {
+      const videoBuf = fs.readFileSync(job.videoPath);
+      const size = videoBuf.length;
+
+      // Step 1: Init TikTok Inbox/Draft FILE_UPLOAD (works even before Production Audit approval!)
+      const initRes = await axios.post(
+        'https://open.tiktokapis.com/v2/post/publish/inbox/video/init/',
+        {
+          source_info: {
+            source: 'FILE_UPLOAD',
+            video_size: size,
+            chunk_size: size,
+            total_chunk_count: 1,
+          },
+        },
+        {
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/json; charset=UTF-8',
+          },
+          timeout: 20000,
+        }
+      );
+      const uploadUrl = String(initRes.data?.data?.upload_url || '').trim();
+      const publishId = String(initRes.data?.data?.publish_id || '').trim();
+      if (!uploadUrl) {
+        return { ok: false, error: initRes.data?.error?.message || 'TikTok API không trả về upload_url' };
+      }
+
+      // Step 2: PUT MP4 binary directly to TikTok Inbox/Draft
+      await axios.put(uploadUrl, videoBuf, {
+        headers: {
+          'Content-Type': 'video/mp4',
+          'Content-Length': String(size),
+          'Content-Range': `bytes 0-${size - 1}/${size}`,
+        },
+        timeout: 300000,
+        maxBodyLength: Infinity,
+        maxContentLength: Infinity,
+      });
+
+      return {
+        ok: true,
+        postUrl: `https://www.tiktok.com/@ct.na.ma (Đã đẩy vào Hộp thư Bản nháp TikTok trên điện thoại • ID: ${publishId})`,
+      };
+    } catch (err: any) {
+      return {
+        ok: false,
+        error: err?.response?.data?.error?.message || err?.response?.data?.message || err?.message || 'TikTok Content Posting API error',
+      };
+    }
+  }
+
   private async publishViaBrowserUploader(job: IScheduledVideoPost): Promise<{ ok: boolean; postUrl?: string; error?: string }> {
     const scriptCandidates = [
       path.resolve(process.cwd(), 'scripts', 'social_browser_uploader.py'),
@@ -313,8 +473,18 @@ class SocialPublishScheduler {
         if (new Date(job.scheduledAt).getTime() > now) continue;
 
         const isFbPlatform = job.platform === 'facebook' || job.platform === 'facebook_full' || job.platform === 'facebook_reels';
+        const isYtPlatform = job.platform === 'youtube' || job.platform === 'youtube_full' || job.platform === 'youtube_shorts';
         const partLabel = job.partIndex === 0 ? '(FULL)' : `— Phần ${job.partIndex}`;
-        const pubRes = isFbPlatform ? await this.publishToFacebookPage(job) : await this.publishViaBrowserUploader(job);
+        let pubRes: { ok: boolean; postUrl?: string; error?: string };
+        if (isFbPlatform) {
+          pubRes = await this.publishToFacebookPage(job);
+        } else if (isYtPlatform) {
+          const ytApi = await this.publishToYouTubeDataApi(job);
+          pubRes = ytApi.ok || !ytApi.notConfigured ? ytApi : await this.publishViaBrowserUploader(job);
+        } else {
+          const ttApi = await this.publishToTikTokContentApi(job);
+          pubRes = ttApi.ok || !ttApi.notConfigured ? ttApi : await this.publishViaBrowserUploader(job);
+        }
 
         if (pubRes.ok) {
           job.status = 'published';

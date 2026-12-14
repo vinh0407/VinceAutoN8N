@@ -32,6 +32,7 @@ KORVA_VOICE = os.environ.get("JOB_VOICE", "khanh_vy").strip() or "khanh_vy"
 CF_KEY = os.environ.get("CLOUDFLARE_AI_API_KEY", "").strip()
 CF_ACC = os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip()
 YT_COOKIES_B64 = os.environ.get("YOUTUBE_COOKIES_B64", "").strip()
+YT_PROXY_URL = os.environ.get("YT_PROXY_URL", "").strip()
 
 
 def tg_msg(text: str):
@@ -188,6 +189,8 @@ def download_video(url: str, out_mp4: Path) -> str:
     last_err = ""
     for use_ck, base_args in attempts:
         cmd = ["yt-dlp"] + base_args + ["-o", str(out_mp4)]
+        if YT_PROXY_URL:
+            cmd += ["--proxy", YT_PROXY_URL]
         if use_ck and cookie_file:
             cmd += ["--cookies", str(cookie_file)]
         cmd.append(url)

@@ -89,11 +89,38 @@ export async function probeDurationSec(filePath: string): Promise<number> {
   }
 }
 
-async function downloadFileStream(url: string, outPath: string, headers: Record<string, string> = {}): Promise<void> {
+export function getYouTubeProxyUrl(): string {
+  const creds = globalWorkflowStore.getCredentials() || {};
+  return String(creds.YT_PROXY_URL || process.env.YT_PROXY_URL || '').trim();
+}
+
+function buildAxiosProxyOption(proxyUrl: string): any {
+  if (!proxyUrl || !/^https?:\/\//i.test(proxyUrl)) return undefined;
+  try {
+    const u = new URL(proxyUrl);
+    return {
+      protocol: u.protocol.replace(':', ''),
+      host: u.hostname,
+      port: Number(u.port) || (u.protocol === 'https:' ? 443 : 80),
+      ...(u.username ? { auth: { username: decodeURIComponent(u.username), password: decodeURIComponent(u.password) } } : {}),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+async function downloadFileStream(
+  url: string,
+  outPath: string,
+  headers: Record<string, string> = {},
+  proxyUrl = ''
+): Promise<void> {
+  const proxyOpt = buildAxiosProxyOption(proxyUrl);
   const res = await axios.get(url, {
     responseType: 'stream',
     timeout: 300000,
     maxRedirects: 8,
+    ...(proxyOpt ? { proxy: proxyOpt } : {}),
     headers: {
       'User-Agent':
         'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
@@ -221,8 +248,10 @@ async function tryYtDlpDownload(url: string, outPath: string): Promise<{ ok: boo
   ];
 
   let lastErr = '';
+  const proxyUrl = getYouTubeProxyUrl();
   for (const attempt of attempts) {
     const args = [...attempt.args];
+    if (proxyUrl) args.push('--proxy', proxyUrl);
     if (attempt.useCookies && cookiePath) args.push('--cookies', cookiePath);
     args.push('-o', outPath, url);
     try {
@@ -479,6 +508,8 @@ async function downloadViaYouTubeInnertubeIos(url: string, outPath: string): Pro
   if (!videoId) return { ok: false, error: 'Invalid YouTube video ID' };
 
   const ua = 'com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)';
+  const proxyUrl = getYouTubeProxyUrl();
+  const proxyOpt = buildAxiosProxyOption(proxyUrl);
   try {
     const r = await axios.post(
       'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
@@ -499,7 +530,7 @@ async function downloadViaYouTubeInnertubeIos(url: string, outPath: string): Pro
         contentCheckOk: true,
         racyCheckOk: true,
       },
-      { headers: { 'User-Agent': ua, 'Content-Type': 'application/json' }, timeout: 15000 }
+      { headers: { 'User-Agent': ua, 'Content-Type': 'application/json' }, timeout: 15000, ...(proxyOpt ? { proxy: proxyOpt } : {}) }
     );
     const status = String(r.data?.playabilityStatus?.status || '');
     const title = String(r.data?.videoDetails?.title || 'Video YouTube').trim();
@@ -513,7 +544,7 @@ async function downloadViaYouTubeInnertubeIos(url: string, outPath: string): Pro
     // 1. Progressive MP4 if available
     const prog = formats.find((f) => f.url && String(f.mimeType || '').startsWith('video/mp4'));
     if (prog?.url) {
-      await downloadFileStream(prog.url, outPath, { 'User-Agent': ua });
+      await downloadFileStream(prog.url, outPath, { 'User-Agent': ua }, proxyUrl);
       if (fs.existsSync(outPath) && fs.statSync(outPath).size > 10_000) {
         return { ok: true, title };
       }
@@ -537,8 +568,8 @@ async function downloadViaYouTubeInnertubeIos(url: string, outPath: string): Pro
     const tmpAud = `${outPath}.aud.m4a`;
     try {
       await Promise.all([
-        downloadFileStream(vidStream.url, tmpVid, { 'User-Agent': ua }),
-        downloadFileStream(audStream.url, tmpAud, { 'User-Agent': ua }),
+        downloadFileStream(vidStream.url, tmpVid, { 'User-Agent': ua }, proxyUrl),
+        downloadFileStream(audStream.url, tmpAud, { 'User-Agent': ua }, proxyUrl),
       ]);
       await execFileAsync(
         getFfmpegBin(),
