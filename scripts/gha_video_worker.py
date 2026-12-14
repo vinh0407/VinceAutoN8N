@@ -108,6 +108,11 @@ def download_via_innertube_clients(url: str, out_mp4: Path) -> str | None:
             {"client": {"clientName": "ANDROID_VR", "clientVersion": "1.60.19", "deviceMake": "Oculus", "deviceModel": "Quest 3", "androidSdkVersion": 32, "osName": "Android", "osVersion": "12L", "hl": "en", "gl": "US"}},
         ),
     ]
+    opener = (
+        urllib.request.build_opener(urllib.request.ProxyHandler({"http": YT_PROXY_URL, "https": YT_PROXY_URL}))
+        if YT_PROXY_URL
+        else urllib.request.build_opener()
+    )
     for cname, ua, ctx in clients:
         try:
             payload = json.dumps({"videoId": vid, "context": ctx, "contentCheckOk": True, "racyCheckOk": True}).encode("utf-8")
@@ -117,9 +122,9 @@ def download_via_innertube_clients(url: str, out_mp4: Path) -> str | None:
                 method="POST",
                 headers={"User-Agent": ua, "Content-Type": "application/json"},
             )
-            data = json.loads(urllib.request.urlopen(req, timeout=15).read().decode("utf-8"))
+            data = json.loads(opener.open(req, timeout=20).read().decode("utf-8"))
             st = (data.get("playabilityStatus") or {}).get("status")
-            print(f"[Innertube {cname}] status={st} reason={(data.get('playabilityStatus') or {}).get('reason', '')}")
+            print(f"[Innertube {cname}] status={st} proxy={bool(YT_PROXY_URL)} reason={(data.get('playabilityStatus') or {}).get('reason', '')}")
             if st != "OK":
                 continue
             title = str((data.get("videoDetails") or {}).get("title") or "Video YouTube")
@@ -127,7 +132,7 @@ def download_via_innertube_clients(url: str, out_mp4: Path) -> str | None:
             prog = next((f for f in (sd.get("formats") or []) if f.get("url") and str(f.get("mimeType", "")).startswith("video/mp4")), None)
             if prog:
                 r = urllib.request.Request(prog["url"], headers={"User-Agent": ua})
-                out_mp4.write_bytes(urllib.request.urlopen(r, timeout=180).read())
+                out_mp4.write_bytes(opener.open(r, timeout=180).read())
                 if out_mp4.exists() and out_mp4.stat().st_size > 10000:
                     return title
             adaptive = sd.get("adaptiveFormats") or []
@@ -138,7 +143,7 @@ def download_via_innertube_clients(url: str, out_mp4: Path) -> str | None:
             if v and a:
                 tmp_v, tmp_a = WORK / "it_v.mp4", WORK / "it_a.m4a"
                 for u, dst in [(v["url"], tmp_v), (a["url"], tmp_a)]:
-                    with urllib.request.urlopen(urllib.request.Request(u, headers={"User-Agent": ua}), timeout=180) as resp, open(dst, "wb") as fp:
+                    with opener.open(urllib.request.Request(u, headers={"User-Agent": ua}), timeout=180) as resp, open(dst, "wb") as fp:
                         while chunk := resp.read(65536):
                             fp.write(chunk)
                 subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(tmp_v), "-i", str(tmp_a), "-c", "copy", "-movflags", "+faststart", str(out_mp4)], check=True)
