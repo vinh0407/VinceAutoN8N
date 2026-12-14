@@ -1001,8 +1001,8 @@ class AntigravityBotEngine {
           { text: '🎧 Podcast Audio Ngang 16:9 (Nền YT)', callback_data: 'ag:vp_podcast:horizontal' },
         ],
         [
-          { text: '⚡ Video Gốc Dọc 9:16 (TikTok)', callback_data: 'ag:vp_full:vertical' },
-          { text: '⚡ Video Gốc Ngang 16:9 (FB/YT)', callback_data: 'ag:vp_full:horizontal' },
+          { text: '🎬 Chế độ Phim Dọc 9:16 (Khớp miệng)', callback_data: 'ag:vp_full:vertical' },
+          { text: '🎬 Chế độ Phim Ngang 16:9 (Khớp miệng)', callback_data: 'ag:vp_full:horizontal' },
         ],
         [
           { text: '🎵 Tách âm thanh', callback_data: 'ag:vp_audio' },

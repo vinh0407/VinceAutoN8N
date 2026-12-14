@@ -735,14 +735,28 @@ export function pickRandomVietnameseVoice(): { id: string; label: string } {
   return KORVA_VOICES[idx];
 }
 
+export interface ITranscriptSegment {
+  start: number;
+  end: number;
+  text: string;
+}
+
+export interface IDubbedMovieSegment {
+  start: number;
+  end: number;
+  vi: string;
+  gender: 'male' | 'female';
+}
+
 async function transcribeSingleChunkCloudflare(
   chunkPath: string,
   cfKey: string,
-  cfAccount: string
-): Promise<{ text: string; engine: string } | null> {
+  cfAccount: string,
+  offsetSec = 0
+): Promise<{ text: string; segments: ITranscriptSegment[]; engine: string } | null> {
   const audioBuf = fs.readFileSync(chunkPath);
   if (audioBuf.length < 1000) return null;
-  // Priority 1: Whisper Large V3 Turbo (supports Vietnamese + Chinese + English natively)
+  // Priority 1: Whisper Large V3 Turbo (returns text + timestamped segments for lip-sync!)
   try {
     const res = await axios.post(
       `https://api.cloudflare.com/client/v4/accounts/${cfAccount}/ai/run/@cf/openai/whisper-large-v3-turbo`,
@@ -752,8 +766,17 @@ async function transcribeSingleChunkCloudflare(
         timeout: 60000,
       }
     );
-    const text = String(res.data?.result?.text || '').trim();
-    if (text) return { text, engine: 'cloudflare-whisper-large-v3-turbo' };
+    const result = res.data?.result || {};
+    const text = String(result.text || '').trim();
+    const rawSegs: any[] = Array.isArray(result.segments) ? result.segments : [];
+    const segments: ITranscriptSegment[] = rawSegs
+      .map((s) => ({
+        start: Number(s.start || 0) + offsetSec,
+        end: Number(s.end || s.start || 0) + offsetSec,
+        text: String(s.text || '').trim(),
+      }))
+      .filter((s) => s.text.length > 0 && s.end > s.start);
+    if (text) return { text, segments, engine: 'cloudflare-whisper-large-v3-turbo' };
   } catch {
     // fallback to standard @cf/openai/whisper binary endpoint
     try {
@@ -766,7 +789,7 @@ async function transcribeSingleChunkCloudflare(
         }
       );
       const text = String(res2.data?.result?.text || '').trim();
-      if (text) return { text, engine: 'cloudflare-whisper' };
+      if (text) return { text, segments: [], engine: 'cloudflare-whisper' };
     } catch {
       // fall through
     }
@@ -775,10 +798,11 @@ async function transcribeSingleChunkCloudflare(
 }
 
 /**
- * Step 3: Speech-to-Text (Chuyển âm thanh thành văn bản) via Chunked Cloudflare Workers AI Whisper
- * Automatically splits long audio (>75s / >900KB) into 75-second segments (~550KB each) so 30-60 min videos NEVER hit payload limits!
+ * Step 3: Speech-to-Text (Chuyển âm thanh thành văn bản + timestamp segments) via Chunked Cloudflare Workers AI Whisper
  */
-export async function transcribeAudioToText(audioPath: string): Promise<{ text: string; engine: string }> {
+export async function transcribeAudioToText(
+  audioPath: string
+): Promise<{ text: string; segments: ITranscriptSegment[]; engine: string }> {
   const creds = globalWorkflowStore.getCredentials() || {};
   const cfKey = String(creds.CLOUDFLARE_AI_API_KEY || process.env.CLOUDFLARE_AI_API_KEY || '').trim();
   const cfAccount = String(creds.CLOUDFLARE_ACCOUNT_ID || process.env.CLOUDFLARE_ACCOUNT_ID || '').trim();
@@ -789,10 +813,10 @@ export async function transcribeAudioToText(audioPath: string): Promise<{ text: 
 
     // Small file (<= 75s & <= 900KB): transcribe directly
     if (sizeBytes > 0 && sizeBytes <= 900_000 && (durSec === 0 || durSec <= 80)) {
-      const single = await transcribeSingleChunkCloudflare(audioPath, cfKey, cfAccount);
+      const single = await transcribeSingleChunkCloudflare(audioPath, cfKey, cfAccount, 0);
       if (single) return single;
     } else if (sizeBytes > 0) {
-      // Long audio (e.g., 10–60 minute audio story): slice into 75s chunks & transcribe every chunk cleanly!
+      // Long audio: slice into 75s chunks & preserve cumulative timestamps across chunks!
       const chunkDir = path.join(getMediaWorkDir(), `stt_chunks_${Date.now()}`);
       fs.mkdirSync(chunkDir, { recursive: true });
       try {
@@ -804,16 +828,18 @@ export async function transcribeAudioToText(audioPath: string): Promise<{ text: 
         );
         const files = fs.readdirSync(chunkDir).filter((f) => f.endsWith('.mp3')).sort();
         const transcripts: string[] = [];
+        const allSegments: ITranscriptSegment[] = [];
         let engineUsed = 'cloudflare-whisper-large-v3-turbo';
-        for (const f of files) {
-          const r = await transcribeSingleChunkCloudflare(path.join(chunkDir, f), cfKey, cfAccount);
+        for (let idx = 0; idx < files.length; idx++) {
+          const r = await transcribeSingleChunkCloudflare(path.join(chunkDir, files[idx]), cfKey, cfAccount, idx * 75);
           if (r?.text) {
             transcripts.push(r.text);
+            allSegments.push(...r.segments);
             engineUsed = r.engine;
           }
         }
         if (transcripts.length > 0) {
-          return { text: transcripts.join(' '), engine: `${engineUsed} (${files.length} chunks)` };
+          return { text: transcripts.join(' '), segments: allSegments, engine: `${engineUsed} (${files.length} chunks)` };
         }
       } finally {
         try { fs.rmSync(chunkDir, { recursive: true, force: true }); } catch { /* ignore */ }
@@ -830,7 +856,7 @@ export async function transcribeAudioToText(audioPath: string): Promise<{ text: 
     const txtPath = path.join(outDir, `${path.basename(audioPath, path.extname(audioPath))}.txt`);
     if (fs.existsSync(txtPath)) {
       const localText = fs.readFileSync(txtPath, 'utf-8').trim();
-      if (localText) return { text: localText, engine: 'openai-whisper-local' };
+      if (localText) return { text: localText, segments: [], engine: 'openai-whisper-local' };
     }
   } catch {
     // whisper CLI not installed
@@ -838,6 +864,7 @@ export async function transcribeAudioToText(audioPath: string): Promise<{ text: 
 
   return {
     text: '(Video không có lời thoại rõ hoặc chưa cấu hình CLOUDFLARE_AI_API_KEY cho Whisper ASR)',
+    segments: [],
     engine: 'fallback-empty',
   };
 }
@@ -1468,12 +1495,214 @@ async function appendQrOutroIfPresent(
 }
 
 /**
+ * Generate exact timestamped .srt directly from speech/dub segments (100% lip-synced!)
+ */
+export function generateSrtFromSegments(
+  segments: Array<{ start: number; end: number; text: string }>,
+  outSrtPath: string
+): string {
+  const valid = segments.filter((s) => s.text && s.text.trim().length > 0 && s.end > s.start);
+  const srt = valid
+    .map((s, idx) => `${idx + 1}\n${formatSrtTime(s.start)} --> ${formatSrtTime(s.end)}\n${s.text.trim()}\n`)
+    .join('\n');
+  fs.writeFileSync(outSrtPath, '\uFEFF' + srt, 'utf-8');
+  return outSrtPath;
+}
+
+/**
+ * Movie Mode Branch A (Already Vietnamese-dubbed):
+ * Keeps 100% of original character-synced audio intact, ONLY mutes the exact seconds where an old channel/audio
+ * credit is spoken ("Xuân Xuân Audio", "Cuốn Audio", "lồng tiếng bởi...") and splices in "Vinh Vinh Audio"!
+ */
+export async function spliceVietnameseBrandCreditsInAudio(
+  origAudioPath: string,
+  segments: ITranscriptSegment[],
+  brandName = 'Vinh Vinh Audio'
+): Promise<{ audioPath: string; splicedCount: number }> {
+  const creditRx = /((?:[\p{L}\p{N}]+\s+){1,3}audio\b|lồng\s+tiếng\s+bởi|thuyết\s+minh\s+bởi|dịch\s+bởi|đến\s+với\s+kênh|đăng\s+ký\s+kênh)/iu;
+  const hits = segments.filter((s) => creditRx.test(s.text) && !/vinh\s+vinh\s+audio/i.test(s.text));
+  if (hits.length === 0) {
+    return { audioPath: origAudioPath, splicedCount: 0 };
+  }
+
+  const ffmpeg = getFfmpegBin();
+  const dir = getMediaWorkDir();
+  const stamp = Date.now();
+  const outPath = path.join(dir, `movie_spliced_${stamp}.mp3`);
+  const insertClips: Array<{ path: string; startMs: number; startSec: number; endSec: number }> = [];
+
+  try {
+    for (let i = 0; i < Math.min(hits.length, 6); i++) {
+      const h = hits[i];
+      const replacementText = sanitizeVietnameseCredits(h.text, brandName).cleaned;
+      const slotDur = Math.max(0.8, h.end - h.start);
+      const rawTts = await synthesizeVietnameseSpeech(replacementText, { engine: 'auto', voice: 'khanh_vy', speed: 1.0 });
+      const rawDur = (await probeDurationSec(rawTts.voicePath)) || slotDur;
+      const fitSpeed = Math.min(2.0, Math.max(1.25, rawDur / slotDur));
+      const fittedPath = path.join(dir, `splice_clip_${stamp}_${i}.mp3`);
+      await execFileAsync(
+        ffmpeg,
+        ['-y', '-loglevel', 'error', '-i', rawTts.voicePath, '-af', `atempo=${fitSpeed.toFixed(2)}`, '-acodec', 'libmp3lame', '-b:a', '128k', fittedPath],
+        { timeout: 45000 }
+      );
+      try { fs.unlinkSync(rawTts.voicePath); } catch { /* ignore */ }
+      insertClips.push({ path: fittedPath, startMs: Math.round(h.start * 1000), startSec: h.start, endSec: h.end });
+    }
+
+    const args: string[] = ['-y', '-loglevel', 'error', '-i', origAudioPath];
+    for (const c of insertClips) args.push('-i', c.path);
+
+    // Mute original track ONLY during [startSec, endSec] of each credit hit, then mix in replacement clips at exact ms!
+    const muteExpr = insertClips.map((c) => `between(t,${c.startSec.toFixed(2)},${c.endSec.toFixed(2)})`).join('+');
+    const filterParts: string[] = [`[0:a]volume=enable='${muteExpr}':volume=0[base]`];
+    const mixInputs = ['[base]'];
+    insertClips.forEach((c, idx) => {
+      filterParts.push(`[${idx + 1}:a]adelay=${c.startMs}|${c.startMs}[ins${idx}]`);
+      mixInputs.push(`[ins${idx}]`);
+    });
+    filterParts.push(`${mixInputs.join('')}amix=inputs=${mixInputs.length}:duration=first:dropout_transition=0:normalize=0[aout]`);
+    args.push('-filter_complex', filterParts.join(';'), '-map', '[aout]', '-acodec', 'libmp3lame', '-b:a', '128k', outPath);
+
+    await execFileAsync(ffmpeg, args, { timeout: 90000, maxBuffer: 20 * 1024 * 1024 });
+    if (fs.existsSync(outPath) && fs.statSync(outPath).size > 2000) {
+      return { audioPath: outPath, splicedCount: insertClips.length };
+    }
+    return { audioPath: origAudioPath, splicedCount: 0 };
+  } catch {
+    return { audioPath: origAudioPath, splicedCount: 0 };
+  } finally {
+    for (const c of insertClips) {
+      if (fs.existsSync(c.path)) {
+        try { fs.unlinkSync(c.path); } catch { /* ignore */ }
+      }
+    }
+  }
+}
+
+/**
+ * Movie Mode Branch B (Foreign / Chinese AI Film — NOT yet Vietnamese dubbed):
+ * Translates each timestamped line concisely into Vietnamese & assigns Male/Female speaker gender per character!
+ */
+export async function translateAndTagSpeakersForMovie(
+  segments: ITranscriptSegment[],
+  brandName = 'Vinh Vinh Audio'
+): Promise<IDubbedMovieSegment[]> {
+  if (segments.length === 0) return [];
+  const compact = segments.slice(0, 60).map((s, idx) => ({
+    i: idx,
+    t: `${s.start.toFixed(1)}-${s.end.toFixed(1)}s`,
+    s: s.text,
+  }));
+  const aiRes = await globalAIRouter.routeAndExecute(
+    [
+      {
+        role: 'system',
+        content:
+          `Bạn là đạo diễn lồng tiếng phim AI Trung Quốc chuyên nghiệp cho kênh "${brandName}".\n` +
+          `Nhiệm vụ: Dịch từng câu thoại có timestamp sang tiếng Việt THẬT NGẮN GỌN, TỰ NHIÊN để đọc nhanh khớp miệng nhân vật, đồng thời đoán giới tính người nói ("male" cho nhân vật nam/tổng tài/anh/bố/ông; "female" cho nhân vật nữ/cô/em/mẹ/chị).\n` +
+          `CHỈ TRẢ VỀ JSON ARRAY hợp lệ (không markdown): [{"i":0,"vi":"...","gender":"male"|"female"}, ...]`,
+      },
+      { role: 'user', content: JSON.stringify(compact) },
+    ],
+    'auto',
+    'agy',
+    { temperature: 0.25, timeoutMs: 30000 }
+  );
+
+  let parsed: Array<{ i: number; vi: string; gender?: string }> = [];
+  try {
+    const raw = aiRes.text.replace(/```json|```/gi, '').trim();
+    const m = raw.match(/\[[\s\S]*\]/);
+    parsed = JSON.parse(m ? m[0] : raw);
+  } catch {
+    parsed = [];
+  }
+
+  return segments.slice(0, 60).map((seg, idx) => {
+    const hit = parsed.find((p) => Number(p.i) === idx);
+    const viText = sanitizeVietnameseCredits(String(hit?.vi || seg.text).trim(), brandName).cleaned;
+    const gender: 'male' | 'female' = hit?.gender === 'male' ? 'male' : 'female';
+    return { start: seg.start, end: seg.end, vi: viText, gender };
+  });
+}
+
+/**
+ * Movie Mode Branch B Audio Builder:
+ * Synthesizes Male lines with Male voice (hoang_nam) & Female lines with Female voice (khanh_vy),
+ * auto-adjusts speed (1.35x–2.0x) to lip-sync strictly inside each [start, end] slot,
+ * and mixes over ducked (12% volume) original SFX/BGM!
+ */
+export async function buildLipSyncedMovieDubAudio(
+  origAudioPath: string,
+  dubSegments: IDubbedMovieSegment[],
+  ttsEngine: TtsEnginePreference = 'auto'
+): Promise<{ audioPath: string; maleCount: number; femaleCount: number }> {
+  const ffmpeg = getFfmpegBin();
+  const dir = getMediaWorkDir();
+  const stamp = Date.now();
+  const outPath = path.join(dir, `movie_lipsync_dub_${stamp}.mp3`);
+  const clips: Array<{ path: string; startMs: number }> = [];
+  let maleCount = 0;
+  let femaleCount = 0;
+
+  try {
+    for (let i = 0; i < dubSegments.length; i++) {
+      const seg = dubSegments[i];
+      if (!seg.vi || seg.vi.length < 2) continue;
+      if (seg.gender === 'male') maleCount++;
+      else femaleCount++;
+
+      const voiceId = seg.gender === 'male' ? 'hoang_nam' : 'khanh_vy';
+      const slotDur = Math.max(0.5, seg.end - seg.start);
+      const rawTts = await synthesizeVietnameseSpeech(seg.vi, { engine: ttsEngine, voice: voiceId, speed: 1.0 });
+      const rawDur = (await probeDurationSec(rawTts.voicePath)) || slotDur;
+      // Fast natural dubbing: at least 1.35x, sped up to fit character's exact mouth slot (capped at 2.0x)
+      const fitSpeed = Math.min(2.0, Math.max(1.35, rawDur / slotDur));
+      const fittedPath = path.join(dir, `dub_seg_${stamp}_${i}.mp3`);
+      await execFileAsync(
+        ffmpeg,
+        ['-y', '-loglevel', 'error', '-i', rawTts.voicePath, '-af', `atempo=${fitSpeed.toFixed(2)}`, '-acodec', 'libmp3lame', '-b:a', '128k', fittedPath],
+        { timeout: 45000 }
+      );
+      try { fs.unlinkSync(rawTts.voicePath); } catch { /* ignore */ }
+      clips.push({ path: fittedPath, startMs: Math.round(seg.start * 1000) });
+    }
+
+    if (clips.length === 0) {
+      return { audioPath: origAudioPath, maleCount: 0, femaleCount: 0 };
+    }
+
+    // Mix all lip-synced Male/Female clips at exact millisecond offsets over ducked 12% original SFX/BGM
+    const args: string[] = ['-y', '-loglevel', 'error', '-i', origAudioPath];
+    for (const c of clips) args.push('-i', c.path);
+    const filters: string[] = ['[0:a]volume=0.12[bgm]'];
+    const mixInputs = ['[bgm]'];
+    clips.forEach((c, idx) => {
+      filters.push(`[${idx + 1}:a]adelay=${c.startMs}|${c.startMs}[d${idx}]`);
+      mixInputs.push(`[d${idx}]`);
+    });
+    filters.push(`${mixInputs.join('')}amix=inputs=${mixInputs.length}:duration=first:dropout_transition=0:normalize=0[aout]`);
+    args.push('-filter_complex', filters.join(';'), '-map', '[aout]', '-acodec', 'libmp3lame', '-b:a', '128k', outPath);
+
+    await execFileAsync(ffmpeg, args, { timeout: 120000, maxBuffer: 20 * 1024 * 1024 });
+    return { audioPath: fs.existsSync(outPath) ? outPath : origAudioPath, maleCount, femaleCount };
+  } finally {
+    for (const c of clips) {
+      if (fs.existsSync(c.path)) {
+        try { fs.unlinkSync(c.path); } catch { /* ignore */ }
+      }
+    }
+  }
+}
+
+/**
  * Step 7 & 8: Split into parts (PySceneDetect / FFmpeg Smart Scene Cuts) + Burn Vietsub + Replace Voiceover + Blur 9:16 / 16:9 + QR Outro
  */
 export async function renderFinalVideos(options: {
   sourceVideoPath: string;
   voiceAudioPath?: string;
   vietsubText?: string;
+  vietsubSegments?: Array<{ start: number; end: number; text: string }>;
   orientation: VideoOrientation;
   targetPlatform: VideoTargetPlatform;
   splitSeconds?: number; // 0 = single video, >0 = cut into multiple clips (e.g., 30s / 45s / 60s)
@@ -1505,7 +1734,10 @@ export async function renderFinalVideos(options: {
   // Step A: Master composite (aspect ratio / blurred 9:16 + optional silent YT podcast loop + new Vietnamese voiceover + Vietsub)
   const masterPath = path.join(dir, `master_${tag}_${usePodcastLoop ? 'podcast_' : ''}${options.targetPlatform}_${options.orientation}_${stamp}.mp4`);
   let srtPath = '';
-  if (options.vietsubText && options.vietsubText.trim().length > 2) {
+  if (options.vietsubSegments && options.vietsubSegments.length > 0) {
+    srtPath = path.join(dir, `vietsub_${tag}_${stamp}.srt`);
+    generateSrtFromSegments(options.vietsubSegments, srtPath);
+  } else if (options.vietsubText && options.vietsubText.trim().length > 2) {
     srtPath = path.join(dir, `vietsub_${tag}_${stamp}.srt`);
     generateVietsubSrt(options.vietsubText, voiceDuration || rawDuration, srtPath);
   }
@@ -1747,21 +1979,60 @@ export async function processFullVideoInChapters(options: {
       { timeout: 60000 }
     );
 
-    // 2. Chunked Cloudflare Whisper STT on this chapter
+    // 2. Chunked Cloudflare Whisper STT on this chapter (with exact [start, end] timestamps!)
     const stt = await transcribeAudioToText(chapAudioPath);
     if (!stt.text || stt.engine === 'fallback-empty') {
       try { fs.unlinkSync(chapAudioPath); } catch { /* ignore */ }
       continue;
     }
 
-    // 3. Rewrite / Translate / Replace old credits -> Tiểu Vinh review
-    const chapScript = await rewriteScriptWithAI(stt.text);
+    let chapScript = '';
+    let finalVoicePath = '';
+    let ttsEngineUsed = '';
+    let voiceLabelUsed = chosenVoiceObj.label;
+    let lipSyncSegments: Array<{ start: number; end: number; text: string }> | undefined;
 
-    // 4. Synthesize Vietnamese AI voice using the chosen random voice
-    const tts = await synthesizeVietnameseSpeech(chapScript, {
-      engine: options.ttsEngine || 'auto',
-      voice: chosenVoiceObj.id,
-    });
+    if (!options.usePodcastBackground) {
+      // === CHẾ ĐỘ PHIM (AI TRUNG QUỐC / PHIM CÓ HOẶC CHƯA LỒNG TIẾNG) ===
+      const alreadyVietnamese = detectVietnameseLanguage(stt.text);
+      if (alreadyVietnamese) {
+        // Nhánh A: ĐÃ có lồng tiếng Việt -> giữ 100% giọng gốc khớp miệng, CHỈ cắt & thay đoạn nhắc tên audio/kênh cũ thành "Vinh Vinh Audio"!
+        const spliced = await spliceVietnameseBrandCreditsInAudio(chapAudioPath, stt.segments, 'Vinh Vinh Audio');
+        finalVoicePath = spliced.audioPath;
+        chapScript = sanitizeVietnameseCredits(stt.text, 'Vinh Vinh Audio').cleaned;
+        lipSyncSegments = stt.segments.map((s) => ({
+          start: s.start,
+          end: s.end,
+          text: sanitizeVietnameseCredits(s.text, 'Vinh Vinh Audio').cleaned,
+        }));
+        ttsEngineUsed = spliced.splicedCount > 0 ? `Giữ giọng gốc + Chèn Vinh Vinh Audio (${spliced.splicedCount} đoạn)` : 'Giữ nguyên lồng tiếng gốc (khớp miệng)';
+        voiceLabelUsed = 'Giọng gốc phim (khớp miệng)';
+      } else if (stt.segments.length > 0) {
+        // Nhánh B: CHƯA lồng tiếng Việt (tiếng Trung / nước ngoài) -> Dịch nhanh + gắn Nam/Nữ từng câu + lồng tiếng khớp miệng nhân vật!
+        const dubSegs = await translateAndTagSpeakersForMovie(stt.segments, 'Vinh Vinh Audio');
+        const dubbed = await buildLipSyncedMovieDubAudio(chapAudioPath, dubSegs, options.ttsEngine || 'auto');
+        finalVoicePath = dubbed.audioPath;
+        chapScript = dubSegs.map((d) => d.vi).join(' ');
+        lipSyncSegments = dubSegs.map((d) => ({ start: d.start, end: d.end, text: d.vi }));
+        ttsEngineUsed = `Lồng tiếng Phim khớp miệng (Nam:${dubbed.maleCount} • Nữ:${dubbed.femaleCount})`;
+        voiceLabelUsed = 'Nam/Nữ tự động theo nhân vật';
+      } else {
+        chapScript = await rewriteScriptWithAI(stt.text, undefined, 'Vinh Vinh Audio');
+        const tts = await synthesizeVietnameseSpeech(chapScript, { engine: options.ttsEngine || 'auto', voice: chosenVoiceObj.id, speed: 1.75 });
+        finalVoicePath = tts.voicePath;
+        ttsEngineUsed = tts.engine;
+      }
+    } else {
+      // === CHẾ ĐỘ PODCAST AUDIO (1.75x + Nền Subway Surfers nối tiếp) ===
+      chapScript = await rewriteScriptWithAI(stt.text, undefined, 'Vinh Vinh Audio');
+      const tts = await synthesizeVietnameseSpeech(chapScript, {
+        engine: options.ttsEngine || 'auto',
+        voice: chosenVoiceObj.id,
+        speed: 1.75,
+      });
+      finalVoicePath = tts.voicePath;
+      ttsEngineUsed = tts.engine;
+    }
 
     // 5. Prepare visual input for this chapter (silent YT Podcast loop OR matching slice of original video)
     let visualSource = options.sourceVideoPath;
@@ -1778,14 +2049,15 @@ export async function processFullVideoInChapters(options: {
       }
     }
 
-    // 6. Render this chapter using the NEXT sequential background segment + unique Vietsub SRT + 1.75x voice + 3s VietQR Outro
+    // 6. Render this chapter using exact lip-synced segments (Movie) or proportional SRT (Podcast) + 3s VietQR Outro
     const rendered = await renderFinalVideos({
       sourceVideoPath: visualSource,
-      voiceAudioPath: tts.voicePath,
+      voiceAudioPath: finalVoicePath,
       vietsubText: options.addVietsub !== false ? chapScript : undefined,
+      vietsubSegments: options.addVietsub !== false && lipSyncSegments && lipSyncSegments.length > 0 ? lipSyncSegments : undefined,
       orientation: options.orientation,
       targetPlatform: options.targetPlatform,
-      splitSeconds: 0, // already sliced to chapter!
+      splitSeconds: 0,
       blurBackground: options.blurBackground,
       usePodcastBackground: options.usePodcastBackground,
       bgStartSec: bgCursorSec,
@@ -1804,14 +2076,14 @@ export async function processFullVideoInChapters(options: {
         await options.onPartReady({
           part,
           script: chapScript,
-          ttsEngineUsed: tts.engine,
-          voiceName: chosenVoiceObj.label,
+          ttsEngineUsed,
+          voiceName: voiceLabelUsed,
         });
       }
     }
 
     // Cleanup intermediate temp files for this chapter to keep disk light
-    for (const f of [chapAudioPath, tts.voicePath, tempVideoSlice]) {
+    for (const f of [chapAudioPath, finalVoicePath !== chapAudioPath ? finalVoicePath : '', tempVideoSlice]) {
       if (f && fs.existsSync(f)) {
         try { fs.unlinkSync(f); } catch { /* ignore */ }
       }
