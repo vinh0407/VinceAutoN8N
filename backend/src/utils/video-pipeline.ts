@@ -857,7 +857,7 @@ export function getQrDonatePath(): string {
   return customPath;
 }
 
-export const PODCAST_BG_YOUTUBE_URL = 'https://youtu.be/2YH1dJ5F_Bk';
+export const PODCAST_BG_YOUTUBE_URL = 'https://www.youtube.com/watch?v=ga9c_-Q6HtE';
 
 export function getPodcastBgPath(): string {
   const explicit = String(process.env.PODCAST_BG_PATH || '').trim();

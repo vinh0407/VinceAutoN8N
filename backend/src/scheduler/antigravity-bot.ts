@@ -2226,7 +2226,7 @@ class AntigravityBotEngine {
               `• Nhận diện giọng nói: Whisper Large V3 Turbo (tự chia nhỏ 75s)\n` +
               `• Lọc & đổi credit cũ → **Tiểu Vinh review** (hoặc dịch tiếng nước ngoài)\n` +
               `• Giọng đọc: **${st.ttsVoice === 'random' ? '🎲 Random 1 giọng AI bất kỳ' : st.ttsVoice}**\n` +
-              `• Hình nền: ${isPodcastMode ? 'Nền YouTube không tiếng (2YH1dJ5F_Bk)' : 'Video gốc'} • ${orientation === 'vertical' ? 'Dọc 9:16 (Nền mờ)' : 'Ngang 16:9'} + Vietsub + Mã QR\n\n` +
+              `• Hình nền: ${isPodcastMode ? 'Nền YouTube không tiếng (ga9c_-Q6HtE)' : 'Video gốc'} • ${orientation === 'vertical' ? 'Dọc 9:16 (Nền mờ)' : 'Ngang 16:9'} + Vietsub + Mã QR\n\n` +
               `⏳ Em sẽ gửi đủ **cả ${estParts}/${estParts} video** cho bạn xem trước, xong hết mới hiện nút **✅ Duyệt**!`
           );
           try {
