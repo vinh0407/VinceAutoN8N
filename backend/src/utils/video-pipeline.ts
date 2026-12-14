@@ -971,18 +971,39 @@ function splitTextForTts(text: string, maxLen = 175): string[] {
  */
 export async function synthesizeVietnameseSpeech(
   text: string,
-  options: { engine?: TtsEnginePreference; voice?: string } | 'female' | 'male' = {}
+  options: { engine?: TtsEnginePreference; voice?: string; speed?: number } | 'female' | 'male' = {}
 ): Promise<{ voicePath: string; voiceFileName: string; engine: string }> {
-  const opts = typeof options === 'string' ? { engine: 'auto' as TtsEnginePreference, voice: options } : options;
+  const opts = typeof options === 'string' ? { engine: 'auto' as TtsEnginePreference, voice: options, speed: 1.75 } : options;
   const preferredEngine: TtsEnginePreference = opts.engine || 'auto';
+  const targetSpeed = Math.min(2.0, Math.max(0.5, Number(opts.speed ?? 1.75)));
   const rawVoice = (opts.voice || 'random').trim();
   const requestedVoice = rawVoice === 'random' ? pickRandomVietnameseVoice().id : rawVoice;
   const dir = getMediaWorkDir();
   const stamp = Date.now();
   const voiceFileName = `tts_vi_${stamp}.mp3`;
   const voicePath = path.join(dir, voiceFileName);
-  const cleanText = text.replace(/\s+/g, ' ').trim().slice(0, 3800);
+  const cleanText = text.replace(/\s+/g, ' ').trim().slice(0, 12000);
   if (!cleanText) throw new Error('Văn bản trống, không thể tạo giọng đọc.');
+
+  /** Pitch-preserving speed-up (default 1.75x) using FFmpeg atempo filter */
+  const applyVoiceSpeed = async (res: { voicePath: string; voiceFileName: string; engine: string }) => {
+    if (Math.abs(targetSpeed - 1.0) < 0.02 || !fs.existsSync(res.voicePath)) return res;
+    const spedPath = `${res.voicePath}.spd.mp3`;
+    try {
+      await execFileAsync(
+        getFfmpegBin(),
+        ['-y', '-loglevel', 'error', '-i', res.voicePath, '-af', `atempo=${targetSpeed.toFixed(2)}`, '-acodec', 'libmp3lame', '-b:a', '128k', spedPath],
+        { timeout: 60000, maxBuffer: 20 * 1024 * 1024 }
+      );
+      if (fs.existsSync(spedPath) && fs.statSync(spedPath).size > 1000) {
+        fs.renameSync(spedPath, res.voicePath);
+        return { ...res, engine: `${res.engine} (${targetSpeed}x)` };
+      }
+    } catch {
+      try { if (fs.existsSync(spedPath)) fs.unlinkSync(spedPath); } catch { /* ignore */ }
+    }
+    return res;
+  };
 
   const creds = globalWorkflowStore.getCredentials() || {};
   const vieneuApiKey = String(creds.VIENEU_API_KEY || process.env.VIENEU_API_KEY || '').trim();
@@ -1114,7 +1135,7 @@ export async function synthesizeVietnameseSpeech(
 
   for (const fn of order) {
     const hit = await fn();
-    if (hit) return hit;
+    if (hit) return await applyVoiceSpeed(hit);
   }
 
   // Always-on fallback: Google TTS Vietnamese chunks + ffmpeg concat (0 VND, works on Render Linux & Windows!)
@@ -1154,7 +1175,7 @@ export async function synthesizeVietnameseSpeech(
     }
   }
 
-  return { voicePath, voiceFileName, engine: 'google-tts-vi' };
+  return await applyVoiceSpeed({ voicePath, voiceFileName, engine: 'google-tts-vi' });
 }
 
 function formatSrtTime(sec: number): string {
@@ -1167,23 +1188,52 @@ function formatSrtTime(sec: number): string {
 }
 
 /**
- * Step 6: Generate UTF-8 Vietsub .srt file timed across video/audio duration
+ * Step 6: Generate UTF-8 Vietsub .srt file synced proportionally to exact voice duration (no drift!)
  */
 export function generateVietsubSrt(scriptText: string, totalDurationSec: number, outSrtPath: string): string {
-  const words = scriptText.replace(/\s+/g, ' ').trim().split(' ').filter(Boolean);
-  const cues: string[] = [];
-  const wordsPerCue = 8;
-  for (let i = 0; i < words.length; i += wordsPerCue) {
-    cues.push(words.slice(i, i + wordsPerCue).join(' '));
+  const cleaned = scriptText.replace(/\s+/g, ' ').trim();
+  if (!cleaned) {
+    fs.writeFileSync(outSrtPath, '\uFEFF', 'utf-8');
+    return outSrtPath;
   }
-  const dur = Math.max(totalDurationSec || 15, cues.length * 1.5);
-  const step = dur / Math.max(cues.length, 1);
 
+  // Split by natural punctuation first, then wrap into concise 5-7 word subtitle lines
+  const clauses = cleaned
+    .split(/(?<=[.!?,;:])\s+/)
+    .map((c) => c.trim())
+    .filter(Boolean);
+
+  const cues: string[] = [];
+  const maxWordsPerCue = 7;
+  for (const clause of clauses) {
+    const words = clause.split(/\s+/).filter(Boolean);
+    if (words.length <= maxWordsPerCue) {
+      cues.push(words.join(' '));
+    } else {
+      for (let i = 0; i < words.length; i += maxWordsPerCue) {
+        cues.push(words.slice(i, i + maxWordsPerCue).join(' '));
+      }
+    }
+  }
+
+  // Weight each cue proportionally by spoken character length + natural punctuation pause
+  const weights = cues.map((c) => {
+    const charLen = Math.max(4, c.replace(/\s+/g, '').length);
+    const pause = /[.!?]$/.test(c) ? 5 : /[,;:]$/.test(c) ? 2.5 : 0;
+    return charLen + pause;
+  });
+  const totalWeight = weights.reduce((a, b) => a + b, 0) || 1;
+  // ALWAYS lock strictly to exact audio duration (never inflate with cues.length * 1.5!)
+  const dur = Math.max(1, totalDurationSec || 15);
+
+  let cursor = 0;
   const srt = cues
     .map((line, idx) => {
-      const start = idx * step;
-      const end = Math.min(dur, (idx + 1) * step - 0.05);
-      return `${idx + 1}\n${formatSrtTime(start)} --> ${formatSrtTime(Math.max(start + 0.4, end))}\n${line}\n`;
+      const sliceDur = (weights[idx] / totalWeight) * dur;
+      const start = cursor;
+      cursor += sliceDur;
+      const end = idx === cues.length - 1 ? dur : Math.max(start + 0.25, cursor - 0.04);
+      return `${idx + 1}\n${formatSrtTime(start)} --> ${formatSrtTime(Math.min(dur, end))}\n${line}\n`;
     })
     .join('\n');
 
@@ -1403,30 +1453,41 @@ export async function renderFinalVideos(options: {
   blurBackground?: boolean;
   qrImagePath?: string;
   usePodcastBackground?: boolean;
+  bgStartSec?: number; // sequential offset into background video so Part 2, 3... NEVER reuse Part 1's background!
+  partTag?: string;
 }): Promise<IRenderedVideoPart[]> {
   const ffmpeg = getFfmpegBin();
   const dir = getMediaWorkDir();
   const stamp = Date.now();
+  const tag = (options.partTag || 'p1').replace(/[^a-zA-Z0-9_-]/g, '');
   const podcastBg = getPodcastBgPath();
   const usePodcastLoop = Boolean(options.usePodcastBackground && fs.existsSync(podcastBg));
   const visualInputPath = usePodcastLoop ? podcastBg : options.sourceVideoPath;
   const rawDuration = (await probeDurationSec(options.sourceVideoPath)) || 30;
+  const bgTotalDur = usePodcastLoop ? (await probeDurationSec(podcastBg)) || 180 : rawDuration;
+  const safeBgStart =
+    usePodcastLoop && options.bgStartSec && options.bgStartSec > 0
+      ? Number((options.bgStartSec % Math.max(10, bgTotalDur)).toFixed(2))
+      : 0;
   const voiceDuration = options.voiceAudioPath ? await probeDurationSec(options.voiceAudioPath) : 0;
   const effectiveDuration = usePodcastLoop ? Math.max(voiceDuration || 30, 5) : Math.max(rawDuration, voiceDuration || 0);
   const useBlurBg = options.orientation === 'vertical' && options.blurBackground !== false;
   const qrPath = options.qrImagePath !== undefined ? options.qrImagePath : getQrDonatePath();
 
   // Step A: Master composite (aspect ratio / blurred 9:16 + optional silent YT podcast loop + new Vietnamese voiceover + Vietsub)
-  const masterPath = path.join(dir, `master_${usePodcastLoop ? 'podcast_' : ''}${options.targetPlatform}_${options.orientation}_${stamp}.mp4`);
+  const masterPath = path.join(dir, `master_${tag}_${usePodcastLoop ? 'podcast_' : ''}${options.targetPlatform}_${options.orientation}_${stamp}.mp4`);
   let srtPath = '';
   if (options.vietsubText && options.vietsubText.trim().length > 2) {
-    srtPath = path.join(dir, `vietsub_${stamp}.srt`);
+    srtPath = path.join(dir, `vietsub_${tag}_${stamp}.srt`);
     generateVietsubSrt(options.vietsubText, voiceDuration || rawDuration, srtPath);
   }
 
   const runMasterRender = async (withSubtitles: boolean) => {
     const args: string[] = ['-y', '-loglevel', 'error'];
-    if (usePodcastLoop) args.push('-stream_loop', '-1');
+    if (usePodcastLoop) {
+      args.push('-stream_loop', '-1');
+      if (safeBgStart > 0) args.push('-ss', String(safeBgStart));
+    }
     args.push('-i', path.resolve(visualInputPath));
     const hasVoice = Boolean(options.voiceAudioPath && fs.existsSync(options.voiceAudioPath));
     if (hasVoice) args.push('-i', path.resolve(options.voiceAudioPath!));
@@ -1624,6 +1685,7 @@ export async function processFullVideoInChapters(options: {
       : KORVA_VOICES.find((v) => v.id === options.ttsVoice) || { id: options.ttsVoice, label: options.ttsVoice };
 
   const allParts: IRenderedVideoPart[] = [];
+  let bgCursorSec = 0; // Advances continuously across chapters so Part 2, 3... NEVER reuse Part 1's background!
 
   for (let i = 0; i < totalChapters; i++) {
     const startSec = i * chapterSec;
@@ -1688,19 +1750,22 @@ export async function processFullVideoInChapters(options: {
       }
     }
 
-    // 6. Render this 2–3 min part (with Vietsub + Blur 9:16/16:9 + 3s VietQR Outro)
+    // 6. Render this chapter using the NEXT sequential background segment + unique Vietsub SRT + 1.75x voice + 3s VietQR Outro
     const rendered = await renderFinalVideos({
       sourceVideoPath: visualSource,
       voiceAudioPath: tts.voicePath,
       vietsubText: options.addVietsub !== false ? chapScript : undefined,
       orientation: options.orientation,
       targetPlatform: options.targetPlatform,
-      splitSeconds: 0, // already sliced to 2–3 min chapter!
+      splitSeconds: 0, // already sliced to chapter!
       blurBackground: options.blurBackground,
       usePodcastBackground: options.usePodcastBackground,
+      bgStartSec: bgCursorSec,
+      partTag: `p${i + 1}`,
     });
 
     if (rendered[0]) {
+      bgCursorSec += Math.max(15, rendered[0].durationSec || segLen);
       const part: IRenderedVideoPart = {
         ...rendered[0],
         partIndex: i + 1,
