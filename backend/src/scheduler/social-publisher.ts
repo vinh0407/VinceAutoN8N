@@ -1,12 +1,16 @@
 import fs from 'fs';
 import path from 'path';
 import axios from 'axios';
+import { execFile } from 'child_process';
+import { promisify } from 'util';
 import { v4 as uuidv4 } from 'uuid';
 import { globalWorkflowStore } from '../storage/store.js';
 import { globalMMOVault } from '../storage/mmo-vault.js';
 import { globalAccountsStore } from '../storage/accounts-store.js';
 import { deleteFileFromGoogleDrive } from '../utils/gdrive-storage.js';
 import { replaceAudioBrandSignature } from '../utils/video-pipeline.js';
+
+const execFileAsync = promisify(execFile);
 
 export type PublishPlatform =
   | 'tiktok'
@@ -132,8 +136,23 @@ class SocialPublishScheduler {
     const fullPlatforms = options.platforms.filter((p) => p === 'facebook_full' || p === 'youtube_full');
     const shortPlatforms = options.platforms.filter((p) => p !== 'facebook_full' && p !== 'youtube_full');
 
+    // Protect scheduled video files in data/media/scheduled/ so cleanupOldPipelineMedia(45) NEVER deletes Part 2..N before +2h/+4h/+6h!
+    const scheduledDir = path.resolve(globalWorkflowStore.getDataDir(), 'media', 'scheduled');
+    if (!fs.existsSync(scheduledDir)) fs.mkdirSync(scheduledDir, { recursive: true });
+    const preserveFile = (srcPath: string, tag: string): string => {
+      if (!srcPath || !fs.existsSync(srcPath)) return srcPath;
+      const dest = path.join(scheduledDir, `${tag}_${Date.now()}_${path.basename(srcPath)}`);
+      try {
+        fs.copyFileSync(srcPath, dest);
+        return dest;
+      } catch {
+        return srcPath;
+      }
+    };
+
     // 1. Schedule 1 single FULL video for YouTube (FULL) & Facebook (FULL) — publishes IMMEDIATELY!
-    const effectiveFullPath = options.fullVideoPath || options.parts[0]?.filePath || '';
+    const rawFullPath = options.fullVideoPath || options.parts[0]?.filePath || '';
+    const effectiveFullPath = rawFullPath && fullPlatforms.length > 0 ? preserveFile(rawFullPath, 'full') : rawFullPath;
     if (effectiveFullPath && fullPlatforms.length > 0) {
       for (const plat of fullPlatforms) {
         const job: IScheduledVideoPost = {
@@ -161,6 +180,7 @@ class SocialPublishScheduler {
     // 2. Schedule short parts (Phần 1, Phần 2, Phần 3...) for TikTok, YouTube Shorts & Facebook Reels (+2h apart)
     for (let i = 0; i < options.parts.length; i++) {
       const part = options.parts[i];
+      const protectedPartPath = shortPlatforms.length > 0 ? preserveFile(part.filePath, `p${part.partIndex}`) : part.filePath;
       const scheduledIso = new Date(baseTime + i * intervalMs).toISOString();
       for (const plat of shortPlatforms) {
         const job: IScheduledVideoPost = {
@@ -174,7 +194,7 @@ class SocialPublishScheduler {
           caption: this.buildCaption(brandedTitle, part.partIndex, part.totalParts, plat),
           commentText: plat === 'tiktok' ? '' : affComment.text,
           affLinks: affComment.urls,
-          videoPath: part.filePath,
+          videoPath: protectedPartPath,
           driveFileId: part.driveFileId,
           scheduledAt: scheduledIso,
           status: 'scheduled',
@@ -247,13 +267,46 @@ class SocialPublishScheduler {
     }
   }
 
+  private async publishViaBrowserUploader(job: IScheduledVideoPost): Promise<{ ok: boolean; postUrl?: string; error?: string }> {
+    const scriptCandidates = [
+      path.resolve(process.cwd(), 'scripts', 'social_browser_uploader.py'),
+      path.resolve(process.cwd(), '..', 'scripts', 'social_browser_uploader.py'),
+    ];
+    const scriptPath = scriptCandidates.find((p) => fs.existsSync(p));
+    if (!scriptPath) {
+      return { ok: false, error: 'Chưa tìm thấy scripts/social_browser_uploader.py (cần chạy trên PC/VPS có Chrome)' };
+    }
+    if (!job.videoPath || !fs.existsSync(job.videoPath)) {
+      return { ok: false, error: `Không tìm thấy file video để đăng: ${path.basename(job.videoPath || '')}` };
+    }
+    const capFile = path.join(path.dirname(job.videoPath), `cap_${job.id}.txt`);
+    const fullDesc = job.commentText ? `${job.caption}\n\n${job.commentText}` : job.caption;
+    fs.writeFileSync(capFile, fullDesc, 'utf-8');
+    const labelTag = job.partIndex === 0 ? '(FULL)' : `— Phần ${job.partIndex}`;
+    const videoTitle = `${replaceAudioBrandSignature(job.title)} ${labelTag}`;
+    try {
+      const { stdout } = await execFileAsync(
+        'python',
+        [scriptPath, '--platform', job.platform, '--video', job.videoPath, '--title', videoTitle, '--caption-file', capFile],
+        { timeout: 240000, maxBuffer: 10 * 1024 * 1024 }
+      );
+      const lastLine = String(stdout || '').trim().split(/\r?\n/).filter(Boolean).pop() || '{}';
+      const parsed = JSON.parse(lastLine);
+      if (parsed?.ok) return { ok: true, postUrl: parsed.postUrl };
+      return { ok: false, error: parsed?.error || 'Upload TikTok/YouTube thất bại' };
+    } catch (err: any) {
+      return { ok: false, error: err?.stderr?.slice(-200) || err?.message || 'Browser uploader error' };
+    } finally {
+      try { if (fs.existsSync(capFile)) fs.unlinkSync(capFile); } catch { /* ignore */ }
+    }
+  }
+
   async tick() {
     if (this.running) return;
     this.running = true;
     try {
       const list = this.readAll();
       const now = Date.now();
-      let dirty = false;
 
       for (const job of list) {
         if (job.status !== 'scheduled') continue;
@@ -261,84 +314,64 @@ class SocialPublishScheduler {
 
         const isFbPlatform = job.platform === 'facebook' || job.platform === 'facebook_full' || job.platform === 'facebook_reels';
         const partLabel = job.partIndex === 0 ? '(FULL)' : `— Phần ${job.partIndex}`;
-        if (isFbPlatform) {
-          const fbRes = await this.publishToFacebookPage(job);
-          if (fbRes.ok) {
-            job.status = 'published';
-            job.postUrl = fbRes.postUrl;
-            // Log published video + post URL + 5 Aff links to Google Sheet (03_Video_TikTok_Reels_KOC)
-            const affStr = (job.affLinks || []).join(' | ');
-            const sheetSync = await globalMMOVault.syncRowToGoogleSheet('videoKoc', [
-              job.id,
-              new Date().toISOString(),
-              job.platform,
-              fbRes.postUrl || '',
-              affStr,
-              `${job.title} ${partLabel}`,
-              'Đã đăng & Đã xóa Drive',
-            ]);
-            job.loggedToSheet = sheetSync.synced;
-            // Delete from Google Drive once all jobs sharing this driveFileId are done
-            const stillPendingSameFile = job.driveFileId
-              ? list.some((other) => other.id !== job.id && other.driveFileId === job.driveFileId && other.status === 'scheduled')
-              : false;
-            if (job.driveFileId && !stillPendingSameFile) {
-              job.deletedFromDrive = await deleteFileFromGoogleDrive(job.driveFileId);
-            }
-            dirty = true;
-            await axios
-              .post(`https://api.telegram.org/bot${job.botToken}/sendMessage`, {
-                chat_id: job.chatId,
-                text:
-                  `✅ ĐÃ ĐĂNG **${job.platform.toUpperCase()}** (Tiểu Vinh review): **${job.title} ${partLabel}**!\n` +
-                  `🔗 Link video: ${fbRes.postUrl}\n` +
-                  `🛒 Đã tự bình luận ${(job.affLinks || []).length} link bán hàng Affiliate!\n` +
-                  `📊 Cập nhật Google Sheet: ${job.loggedToSheet ? '✅ Đã ghi' : '⚠️ Chưa đồng bộ'}\n` +
-                  `🗑️ Dọn Google Drive: ${job.deletedFromDrive ? '✅ Đã xóa bản nháp khỏi Drive' : '⏳ Chờ xong các kênh khác'}`,
-              })
-              .catch(() => undefined);
-            continue;
-          }
-          // Fallback notify if FB token expired
-          job.status = 'notified';
-          job.error = fbRes.error;
-          dirty = true;
-        } else {
-          job.status = 'notified';
-          // Log scheduled TikTok/YouTube publish dispatch to Google Sheet
+        const pubRes = isFbPlatform ? await this.publishToFacebookPage(job) : await this.publishViaBrowserUploader(job);
+
+        if (pubRes.ok) {
+          job.status = 'published';
+          job.postUrl = pubRes.postUrl;
           const affStr = (job.affLinks || []).join(' | ');
           const sheetSync = await globalMMOVault.syncRowToGoogleSheet('videoKoc', [
             job.id,
             new Date().toISOString(),
             job.platform,
-            path.basename(job.videoPath),
+            pubRes.postUrl || path.basename(job.videoPath),
             affStr,
             `${job.title} ${partLabel}`,
-            'Đã đến giờ đăng',
+            'Đã đăng & Đã xóa Drive',
           ]);
           job.loggedToSheet = sheetSync.synced;
-          const stillPendingSameFile = job.driveFileId
+          const stillPendingSameDrive = job.driveFileId
             ? list.some((other) => other.id !== job.id && other.driveFileId === job.driveFileId && other.status === 'scheduled')
             : false;
-          if (job.driveFileId && !stillPendingSameFile) {
+          if (job.driveFileId && !stillPendingSameDrive) {
             job.deletedFromDrive = await deleteFileFromGoogleDrive(job.driveFileId);
           }
-          dirty = true;
+          // Clean local scheduled copy only when no other scheduled job still needs it
+          const stillPendingSameLocal = list.some(
+            (other) => other.id !== job.id && other.videoPath === job.videoPath && other.status === 'scheduled'
+          );
+          if (!stillPendingSameLocal && job.videoPath.includes(`${path.sep}scheduled${path.sep}`) && fs.existsSync(job.videoPath)) {
+            try { fs.unlinkSync(job.videoPath); } catch { /* ignore */ }
+          }
+          this.writeAll(list);
+          await axios
+            .post(`https://api.telegram.org/bot${job.botToken}/sendMessage`, {
+              chat_id: job.chatId,
+              text:
+                `✅ ĐÃ ĐĂNG **${job.platform.toUpperCase()}**: **${job.title} ${partLabel}**!\n` +
+                `🔗 Link video: ${pubRes.postUrl || '(Đã đăng thành công)'}\n` +
+                (isFbPlatform ? `🛒 Đã tự bình luận ${(job.affLinks || []).length} link bán hàng Affiliate!\n` : '') +
+                `📊 Cập nhật Google Sheet: ${job.loggedToSheet ? '✅ Đã ghi' : '⚠️ Chưa đồng bộ'}\n` +
+                `🗑️ Dọn Google Drive: ${job.deletedFromDrive ? '✅ Đã xóa bản nháp khỏi Drive' : '⏳ Chờ xong các kênh khác'}`,
+            })
+            .catch(() => undefined);
+          continue;
         }
 
-        // Send ready-to-publish notification with exact caption (#xuhuong #ai) & 5 Aff links comment
+        // Upload failed -> mark notified with EXACT error so user knows why (e.g. needs 1-time login-social-uploader.bat)
+        job.status = 'notified';
+        job.error = pubRes.error;
+        this.writeAll(list);
+
         const errNote = job.error ? `\n⚠️ Lý do chưa đăng tự động được: ${job.error}\n` : '';
         const msg =
           `⏰ ĐẾN GIỜ ĐĂNG **${job.platform.toUpperCase()}** — **${job.title} ${partLabel}**!\n${errNote}\n` +
           `📝 Caption:\n${job.caption}` +
-          (job.commentText ? `\n\n💬 Bình luận 5 link bán hàng:\n${job.commentText}` : '') +
-          `\n\n📊 Google Sheet: ${job.loggedToSheet ? '✅ Đã cập nhật' : '—'} | 🗑️ Drive: ${job.deletedFromDrive ? '✅ Đã dọn' : '—'}`;
+          (job.commentText ? `\n\n💬 Bình luận 5 link bán hàng:\n${job.commentText}` : '');
         await axios
           .post(`https://api.telegram.org/bot${job.botToken}/sendMessage`, { chat_id: job.chatId, text: msg.slice(0, 3950) })
           .catch(() => undefined);
       }
-
-      if (dirty) this.writeAll(list);
     } finally {
       this.running = false;
     }
@@ -346,8 +379,10 @@ class SocialPublishScheduler {
 
   start() {
     if (this.timer) return;
+    // Immediately run tick() on boot so overdue scheduled jobs never sit idle!
+    void this.tick();
     this.timer = setInterval(() => void this.tick(), 60_000);
-    console.log('[SocialPublishScheduler] Started 2-hour staggered auto-publish scheduler');
+    console.log('[SocialPublishScheduler] Started 2-hour staggered auto-publish scheduler (FB API + TikTok/YT Playwright)');
   }
 }
 
