@@ -70,6 +70,43 @@ class SocialPublishScheduler {
     fs.writeFileSync(p, JSON.stringify(list.slice(-200), null, 2));
   }
 
+  /** Locate the permanent MoMo VietQR donate image (works on both local PC and Render Cloud). */
+  private getBundledQrImagePath(): string | null {
+    const candidates = [
+      path.resolve(globalWorkflowStore.getDataDir(), 'media', 'qr_donate.jpg'),
+      path.resolve(globalWorkflowStore.getDataDir(), 'media', 'qr_donate.png'),
+      path.resolve(process.cwd(), 'assets', 'qr_donate.jpg'),
+      path.resolve(process.cwd(), 'backend', 'assets', 'qr_donate.jpg'),
+    ];
+    return candidates.find((p) => fs.existsSync(p)) || null;
+  }
+
+  /** Build N separate comments, each containing M affiliate links (shuffled from @Aff_meo_bot vault). */
+  private buildAffCommentBatches(numComments = 5, linksPerComment = 5): string[] {
+    const cfg = globalAutoCommentStore.read();
+    const vault = globalMMOVault.read();
+    const pool = vault.links.filter((l) => l.affiliateUrl || l.originalUrl);
+    if (pool.length === 0) return [];
+
+    const ordered = cfg.randomAffLinkEnabled
+      ? [...pool].sort(() => Math.random() - 0.5)
+      : [...pool];
+
+    const comments: string[] = [];
+    for (let c = 0; c < numComments; c++) {
+      const lines: string[] = [];
+      for (let j = 0; j < linksPerComment; j++) {
+        const idx = (c * linksPerComment + j) % ordered.length;
+        const item = ordered[idx];
+        const url = item.affiliateUrl || item.originalUrl;
+        const label = item.note && item.note.length < 55 ? `${item.note}: ` : '';
+        lines.push(`${j + 1}. ${label}${url}`);
+      }
+      comments.push(`🛒 Gợi ý sản phẩm ưu đãi (#${c + 1}/5):\n${lines.join('\n')}`);
+    }
+    return comments;
+  }
+
   /** Pick up to N affiliate links (randomly shuffled if randomAffLinkEnabled is ON) + any custom Auto-Comment templates! */
   buildFiveAffLinksComment(): { text: string; count: number; urls: string[]; extraComments: string[] } {
     const cfg = globalAutoCommentStore.read();
@@ -284,8 +321,51 @@ class SocialPublishScheduler {
       const videoId = String(uploadRes.data?.id || '');
       if (!videoId) return { ok: false, error: 'Facebook không trả về Video ID' };
 
-      // Auto-comment 5 affiliate links right under the Facebook video!
-      if (job.commentText) {
+      // 1. Auto-comment 1 MoMo VietQR image comment & attempt to pin it (works for BOTH Tiểu Vinh review & Loài mèo gắn link!)
+      const qrPath = this.getBundledQrImagePath();
+      const brandLabel = isCatnAiPage ? 'Loài mèo gắn link' : 'Tiểu Vinh review';
+      if (qrPath) {
+        try {
+          const qrForm = new FormData();
+          qrForm.append('access_token', pageToken);
+          qrForm.append('message', `☕ Ủng hộ ${brandLabel} qua MoMo VietQR nhé! Cảm ơn mọi người rất nhiều ❤️`);
+          const mime = qrPath.toLowerCase().endsWith('.png') ? 'image/png' : 'image/jpeg';
+          qrForm.append('source', new Blob([fs.readFileSync(qrPath)], { type: mime }), path.basename(qrPath));
+          const qrRes = await axios.post(`https://graph.facebook.com/v20.0/${videoId}/comments`, qrForm, {
+            timeout: 30000,
+            maxBodyLength: Infinity,
+            maxContentLength: Infinity,
+          });
+          const qrCommentId = String(qrRes.data?.id || '').trim();
+          if (qrCommentId) {
+            // Try pinning the QR comment (Facebook Graph API may restrict programmatic pin on some Pages)
+            await axios
+              .post(
+                `https://graph.facebook.com/v20.0/${qrCommentId}`,
+                { is_pinned: true, access_token: pageToken },
+                { timeout: 10000 }
+              )
+              .catch(() => undefined);
+          }
+        } catch {
+          // ignore QR comment error so video publish stays successful
+        }
+      }
+
+      // 2. Auto-comment 5 separate comments, EACH containing 5 affiliate links!
+      const affBatches = this.buildAffCommentBatches(5, 5);
+      if (affBatches.length > 0) {
+        for (const msgText of affBatches) {
+          await axios
+            .post(
+              `https://graph.facebook.com/v20.0/${videoId}/comments`,
+              { message: msgText, access_token: pageToken },
+              { timeout: 15000 }
+            )
+            .catch(() => undefined);
+          await new Promise((r) => setTimeout(r, 800));
+        }
+      } else if (job.commentText) {
         await axios
           .post(
             `https://graph.facebook.com/v20.0/${videoId}/comments`,
