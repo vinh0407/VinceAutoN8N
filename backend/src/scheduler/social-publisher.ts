@@ -1,17 +1,14 @@
 import fs from 'fs';
 import path from 'path';
 import axios from 'axios';
-import { execFile } from 'child_process';
-import { promisify } from 'util';
 import { v4 as uuidv4 } from 'uuid';
 import { globalWorkflowStore } from '../storage/store.js';
+import { globalCloudBackup } from '../storage/cloud-backup.js';
 import { globalMMOVault } from '../storage/mmo-vault.js';
 import { globalAccountsStore } from '../storage/accounts-store.js';
 import { globalAutoCommentStore } from '../storage/auto-comment-store.js';
 import { deleteFileFromGoogleDrive } from '../utils/gdrive-storage.js';
 import { replaceAudioBrandSignature } from '../utils/video-pipeline.js';
-
-const execFileAsync = promisify(execFile);
 
 export type PublishPlatform =
   | 'tiktok'
@@ -383,19 +380,65 @@ class SocialPublishScheduler {
     }
   }
 
+  private async refreshTikTokAccessTokenIfPossible(): Promise<string> {
+    const creds = globalWorkflowStore.getCredentials() || {};
+    const clientKey = String(creds.TIKTOK_CLIENT_KEY || process.env.TIKTOK_CLIENT_KEY || '').trim();
+    const clientSecret = String(creds.TIKTOK_CLIENT_SECRET || process.env.TIKTOK_CLIENT_SECRET || '').trim();
+    const refreshToken = String(creds.TIKTOK_REFRESH_TOKEN || process.env.TIKTOK_REFRESH_TOKEN || '').trim();
+    if (!clientKey || !clientSecret || !refreshToken) return '';
+    try {
+      const res = await axios.post(
+        'https://open.tiktokapis.com/v2/oauth/token/',
+        new URLSearchParams({
+          client_key: clientKey,
+          client_secret: clientSecret,
+          grant_type: 'refresh_token',
+          refresh_token: refreshToken,
+        }).toString(),
+        { headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, timeout: 15000 }
+      );
+      const newAccess = String(res.data?.access_token || '').trim();
+      const newRefresh = String(res.data?.refresh_token || refreshToken).trim();
+      if (newAccess) {
+        globalWorkflowStore.setCredentials({
+          TIKTOK_ACCESS_TOKEN: newAccess,
+          TIKTOK_REFRESH_TOKEN: newRefresh,
+        });
+        process.env.TIKTOK_ACCESS_TOKEN = newAccess;
+        process.env.TIKTOK_REFRESH_TOKEN = newRefresh;
+        void globalCloudBackup.push();
+        return newAccess;
+      }
+    } catch {
+      // ignore refresh error, caller will report token error
+    }
+    return '';
+  }
+
   private async publishToTikTokContentApi(job: IScheduledVideoPost): Promise<{ ok: boolean; postUrl?: string; error?: string; notConfigured?: boolean }> {
     const creds = globalWorkflowStore.getCredentials() || {};
-    const accessToken = String(creds.TIKTOK_ACCESS_TOKEN || process.env.TIKTOK_ACCESS_TOKEN || '').trim();
+    let accessToken = String(creds.TIKTOK_ACCESS_TOKEN || process.env.TIKTOK_ACCESS_TOKEN || '').trim();
     if (!accessToken) {
-      return { ok: false, notConfigured: true, error: 'Chưa cấu hình TIKTOK_ACCESS_TOKEN (TikTok Content Posting API)' };
+      accessToken = await this.refreshTikTokAccessTokenIfPossible();
+    }
+    if (!accessToken) {
+      return {
+        ok: false,
+        notConfigured: true,
+        error: 'Chưa cấu hình TikTok Content Posting API (bấm nút ⚙️ Cài API YouTube / TikTok bên dưới để dán Token hoặc Client Key/Secret)',
+      };
     }
     if (!job.videoPath || !fs.existsSync(job.videoPath)) {
       return { ok: false, error: `Không tìm thấy file video: ${path.basename(job.videoPath || '')}` };
     }
 
-    try {
+    const doUpload = async (token: string) => {
       const videoBuf = fs.readFileSync(job.videoPath);
       const size = videoBuf.length;
+      // TikTok Content Posting API v2: single chunk allowed up to 64MB; otherwise split into 10MB chunks
+      const maxSingleChunk = 64 * 1024 * 1024;
+      const chunkSize = size <= maxSingleChunk ? size : 10 * 1024 * 1024;
+      const totalChunkCount = Math.ceil(size / chunkSize);
 
       // Step 1: Init TikTok Inbox/Draft FILE_UPLOAD (works even before Production Audit approval!)
       const initRes = await axios.post(
@@ -404,13 +447,13 @@ class SocialPublishScheduler {
           source_info: {
             source: 'FILE_UPLOAD',
             video_size: size,
-            chunk_size: size,
-            total_chunk_count: 1,
+            chunk_size: chunkSize,
+            total_chunk_count: totalChunkCount,
           },
         },
         {
           headers: {
-            Authorization: `Bearer ${accessToken}`,
+            Authorization: `Bearer ${token}`,
             'Content-Type': 'application/json; charset=UTF-8',
           },
           timeout: 20000,
@@ -422,61 +465,50 @@ class SocialPublishScheduler {
         return { ok: false, error: initRes.data?.error?.message || 'TikTok API không trả về upload_url' };
       }
 
-      // Step 2: PUT MP4 binary directly to TikTok Inbox/Draft
-      await axios.put(uploadUrl, videoBuf, {
-        headers: {
-          'Content-Type': 'video/mp4',
-          'Content-Length': String(size),
-          'Content-Range': `bytes 0-${size - 1}/${size}`,
-        },
-        timeout: 300000,
-        maxBodyLength: Infinity,
-        maxContentLength: Infinity,
-      });
+      // Step 2: PUT MP4 chunks directly to TikTok Inbox/Draft
+      for (let i = 0; i < totalChunkCount; i++) {
+        const start = i * chunkSize;
+        const end = Math.min(size, start + chunkSize);
+        const chunk = videoBuf.subarray(start, end);
+        await axios.put(uploadUrl, chunk, {
+          headers: {
+            'Content-Type': 'video/mp4',
+            'Content-Length': String(chunk.length),
+            'Content-Range': `bytes ${start}-${end - 1}/${size}`,
+          },
+          timeout: 300000,
+          maxBodyLength: Infinity,
+          maxContentLength: Infinity,
+        });
+      }
 
       return {
         ok: true,
         postUrl: `https://www.tiktok.com/@ct.na.ma (Đã đẩy vào Hộp thư Bản nháp TikTok trên điện thoại • ID: ${publishId})`,
       };
+    };
+
+    try {
+      return await doUpload(accessToken);
     } catch (err: any) {
+      const status = err?.response?.status;
+      if (status === 401) {
+        const refreshed = await this.refreshTikTokAccessTokenIfPossible();
+        if (refreshed) {
+          try {
+            return await doUpload(refreshed);
+          } catch (retryErr: any) {
+            return {
+              ok: false,
+              error: retryErr?.response?.data?.error?.message || retryErr?.message || 'TikTok Content Posting API error',
+            };
+          }
+        }
+      }
       return {
         ok: false,
         error: err?.response?.data?.error?.message || err?.response?.data?.message || err?.message || 'TikTok Content Posting API error',
       };
-    }
-  }
-
-  private async publishViaBrowserUploader(job: IScheduledVideoPost): Promise<{ ok: boolean; postUrl?: string; error?: string }> {
-    const scriptCandidates = [
-      path.resolve(process.cwd(), 'scripts', 'social_browser_uploader.py'),
-      path.resolve(process.cwd(), '..', 'scripts', 'social_browser_uploader.py'),
-    ];
-    const scriptPath = scriptCandidates.find((p) => fs.existsSync(p));
-    if (!scriptPath) {
-      return { ok: false, error: 'Chưa tìm thấy scripts/social_browser_uploader.py (cần chạy trên PC/VPS có Chrome)' };
-    }
-    if (!job.videoPath || !fs.existsSync(job.videoPath)) {
-      return { ok: false, error: `Không tìm thấy file video để đăng: ${path.basename(job.videoPath || '')}` };
-    }
-    const capFile = path.join(path.dirname(job.videoPath), `cap_${job.id}.txt`);
-    const fullDesc = job.commentText ? `${job.caption}\n\n${job.commentText}` : job.caption;
-    fs.writeFileSync(capFile, fullDesc, 'utf-8');
-    const labelTag = job.partIndex === 0 ? '(FULL)' : `— Phần ${job.partIndex}`;
-    const videoTitle = `${replaceAudioBrandSignature(job.title)} ${labelTag}`;
-    try {
-      const { stdout } = await execFileAsync(
-        'python',
-        [scriptPath, '--platform', job.platform, '--video', job.videoPath, '--title', videoTitle, '--caption-file', capFile],
-        { timeout: 240000, maxBuffer: 10 * 1024 * 1024 }
-      );
-      const lastLine = String(stdout || '').trim().split(/\r?\n/).filter(Boolean).pop() || '{}';
-      const parsed = JSON.parse(lastLine);
-      if (parsed?.ok) return { ok: true, postUrl: parsed.postUrl };
-      return { ok: false, error: parsed?.error || 'Upload TikTok/YouTube thất bại' };
-    } catch (err: any) {
-      return { ok: false, error: err?.stderr?.slice(-200) || err?.message || 'Browser uploader error' };
-    } finally {
-      try { if (fs.existsSync(capFile)) fs.unlinkSync(capFile); } catch { /* ignore */ }
     }
   }
 
@@ -494,15 +526,13 @@ class SocialPublishScheduler {
         const isFbPlatform = job.platform === 'facebook' || job.platform === 'facebook_full' || job.platform === 'facebook_reels';
         const isYtPlatform = job.platform === 'youtube' || job.platform === 'youtube_full' || job.platform === 'youtube_shorts';
         const partLabel = job.partIndex === 0 ? '(FULL)' : `— Phần ${job.partIndex}`;
-        let pubRes: { ok: boolean; postUrl?: string; error?: string };
+        let pubRes: { ok: boolean; postUrl?: string; error?: string; notConfigured?: boolean };
         if (isFbPlatform) {
           pubRes = await this.publishToFacebookPage(job);
         } else if (isYtPlatform) {
-          const ytApi = await this.publishToYouTubeDataApi(job);
-          pubRes = ytApi.ok || !ytApi.notConfigured ? ytApi : await this.publishViaBrowserUploader(job);
+          pubRes = await this.publishToYouTubeDataApi(job);
         } else {
-          const ttApi = await this.publishToTikTokContentApi(job);
-          pubRes = ttApi.ok || !ttApi.notConfigured ? ttApi : await this.publishViaBrowserUploader(job);
+          pubRes = await this.publishToTikTokContentApi(job);
         }
 
         if (pubRes.ok) {
@@ -558,7 +588,17 @@ class SocialPublishScheduler {
           `📝 Caption:\n${job.caption}` +
           (job.commentText ? `\n\n💬 Bình luận 5 link bán hàng:\n${job.commentText}` : '');
         await axios
-          .post(`https://api.telegram.org/bot${job.botToken}/sendMessage`, { chat_id: job.chatId, text: msg.slice(0, 3950) })
+          .post(`https://api.telegram.org/bot${job.botToken}/sendMessage`, {
+            chat_id: job.chatId,
+            text: msg.slice(0, 3950),
+            ...(pubRes.notConfigured
+              ? {
+                  reply_markup: {
+                    inline_keyboard: [[{ text: '⚙️ Cài API YouTube / TikTok ngay', callback_data: 'ag:cfg_cloud_menu' }]],
+                  },
+                }
+              : {}),
+          })
           .catch(() => undefined);
       }
     } finally {

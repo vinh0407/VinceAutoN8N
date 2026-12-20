@@ -60,6 +60,145 @@ export function createServer() {
     res.status(200).send('pong');
   });
 
+  // 1-Click OAuth2 Connect for YouTube Data API v3 (No Playwright!)
+  const getPublicBaseUrl = (req: express.Request) => {
+    const envUrl = String(process.env.RENDER_EXTERNAL_URL || '').trim().replace(/\/$/, '');
+    if (envUrl) return envUrl;
+    const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
+    return `${proto}://${req.get('host')}`;
+  };
+
+  app.get('/auth/youtube', (req, res) => {
+    const creds = globalWorkflowStore.getCredentials() || {};
+    const clientId = String(creds.YOUTUBE_CLIENT_ID || process.env.YOUTUBE_CLIENT_ID || '').trim();
+    if (!clientId) {
+      res.status(400).send('Chưa có YOUTUBE_CLIENT_ID. Hãy mở @ChinaVideo_bot → Cài API YouTube / TikTok và dán CLIENT_ID | CLIENT_SECRET trước.');
+      return;
+    }
+    const redirectUri = `${getPublicBaseUrl(req)}/auth/youtube/callback`;
+    const authUrl =
+      'https://accounts.google.com/o/oauth2/v2/auth?' +
+      new URLSearchParams({
+        client_id: clientId,
+        redirect_uri: redirectUri,
+        response_type: 'code',
+        scope: 'https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.force-ssl',
+        access_type: 'offline',
+        prompt: 'consent',
+      }).toString();
+    res.redirect(authUrl);
+  });
+
+  app.get('/auth/youtube/callback', async (req, res) => {
+    const code = String(req.query.code || '').trim();
+    if (!code) {
+      res.status(400).send(`❌ Google OAuth lỗi: ${String(req.query.error || 'Thiếu authorization code')}`);
+      return;
+    }
+    const creds = globalWorkflowStore.getCredentials() || {};
+    const clientId = String(creds.YOUTUBE_CLIENT_ID || process.env.YOUTUBE_CLIENT_ID || '').trim();
+    const clientSecret = String(creds.YOUTUBE_CLIENT_SECRET || process.env.YOUTUBE_CLIENT_SECRET || '').trim();
+    const redirectUri = `${getPublicBaseUrl(req)}/auth/youtube/callback`;
+    try {
+      const tokRes = await axios.post(
+        'https://oauth2.googleapis.com/token',
+        new URLSearchParams({
+          code,
+          client_id: clientId,
+          client_secret: clientSecret,
+          redirect_uri: redirectUri,
+          grant_type: 'authorization_code',
+        }).toString(),
+        { headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, timeout: 15000 }
+      );
+      const refreshToken = String(tokRes.data?.refresh_token || '').trim();
+      if (!refreshToken) {
+        res.status(400).send('⚠️ Google không trả về refresh_token. Hãy thử vào lại /auth/youtube và bấm Cho phép (Allow).');
+        return;
+      }
+      globalWorkflowStore.setCredentials({ YOUTUBE_REFRESH_TOKEN: refreshToken });
+      process.env.YOUTUBE_REFRESH_TOKEN = refreshToken;
+      await globalCloudBackup.push();
+      res.status(200).send(
+        '<!doctype html><html><head><meta charset="utf-8"><title>YouTube API Connected</title></head>' +
+          '<body style="font-family:sans-serif;background:#0f172a;color:#e2e8f0;padding:32px;text-align:center;">' +
+          '<h2>✅ ĐÃ KẾT NỐI YOUTUBE DATA API v3 THÀNH CÔNG!</h2>' +
+          '<p>Refresh Token đã được tự động lưu lên Cloud Backup 24/7. Bạn có thể đóng trang này và quay lại <b>@ChinaVideo_bot</b> để bấm <b>🚀 ĐĂNG NGAY</b> lên YouTube!</p>' +
+          '</body></html>'
+      );
+    } catch (err: any) {
+      res.status(500).send(`❌ Lỗi đổi YouTube token: ${err?.response?.data?.error_description || err?.message}`);
+    }
+  });
+
+  // 1-Click OAuth2 Connect for TikTok Content Posting API v2 (No Playwright!)
+  app.get('/auth/tiktok', (req, res) => {
+    const creds = globalWorkflowStore.getCredentials() || {};
+    const clientKey = String(creds.TIKTOK_CLIENT_KEY || process.env.TIKTOK_CLIENT_KEY || '').trim();
+    if (!clientKey) {
+      res.status(400).send('Chưa có TIKTOK_CLIENT_KEY. Hãy mở @ChinaVideo_bot → Cài API YouTube / TikTok và dán CLIENT_KEY | CLIENT_SECRET trước.');
+      return;
+    }
+    const redirectUri = `${getPublicBaseUrl(req)}/auth/tiktok/callback`;
+    const authUrl =
+      'https://www.tiktok.com/v2/auth/authorize/?' +
+      new URLSearchParams({
+        client_key: clientKey,
+        scope: 'user.info.basic,video.upload,video.publish',
+        response_type: 'code',
+        redirect_uri: redirectUri,
+        state: 'vinceauto_tt',
+      }).toString();
+    res.redirect(authUrl);
+  });
+
+  app.get('/auth/tiktok/callback', async (req, res) => {
+    const code = String(req.query.code || '').trim();
+    if (!code) {
+      res.status(400).send(`❌ TikTok OAuth lỗi: ${String(req.query.error_description || req.query.error || 'Thiếu code')}`);
+      return;
+    }
+    const creds = globalWorkflowStore.getCredentials() || {};
+    const clientKey = String(creds.TIKTOK_CLIENT_KEY || process.env.TIKTOK_CLIENT_KEY || '').trim();
+    const clientSecret = String(creds.TIKTOK_CLIENT_SECRET || process.env.TIKTOK_CLIENT_SECRET || '').trim();
+    const redirectUri = `${getPublicBaseUrl(req)}/auth/tiktok/callback`;
+    try {
+      const tokRes = await axios.post(
+        'https://open.tiktokapis.com/v2/oauth/token/',
+        new URLSearchParams({
+          client_key: clientKey,
+          client_secret: clientSecret,
+          code,
+          grant_type: 'authorization_code',
+          redirect_uri: redirectUri,
+        }).toString(),
+        { headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, timeout: 15000 }
+      );
+      const accessToken = String(tokRes.data?.access_token || '').trim();
+      const refreshToken = String(tokRes.data?.refresh_token || '').trim();
+      if (!accessToken) {
+        res.status(400).send(`⚠️ TikTok không trả về access_token: ${JSON.stringify(tokRes.data || {})}`);
+        return;
+      }
+      globalWorkflowStore.setCredentials({
+        TIKTOK_ACCESS_TOKEN: accessToken,
+        ...(refreshToken ? { TIKTOK_REFRESH_TOKEN: refreshToken } : {}),
+      });
+      process.env.TIKTOK_ACCESS_TOKEN = accessToken;
+      if (refreshToken) process.env.TIKTOK_REFRESH_TOKEN = refreshToken;
+      await globalCloudBackup.push();
+      res.status(200).send(
+        '<!doctype html><html><head><meta charset="utf-8"><title>TikTok API Connected</title></head>' +
+          '<body style="font-family:sans-serif;background:#0f172a;color:#e2e8f0;padding:32px;text-align:center;">' +
+          '<h2>✅ ĐÃ KẾT NỐI TIKTOK CONTENT POSTING API THÀNH CÔNG!</h2>' +
+          '<p>Access Token & Refresh Token đã được tự động lưu lên Cloud Backup 24/7 (tự gia hạn tự động). Bạn có thể đóng trang này và quay lại <b>@ChinaVideo_bot</b> để bấm <b>🚀 ĐĂNG NGAY</b> lên TikTok!</p>' +
+          '</body></html>'
+      );
+    } catch (err: any) {
+      res.status(500).send(`❌ Lỗi đổi TikTok token: ${err?.response?.data?.error_description || err?.message}`);
+    }
+  });
+
   // Read-only YouTube Cloud extraction probe (verifies Innertube IOS from Render IP without secrets)
   app.get('/api/debug/yt-probe', async (req, res) => {
     const vid = String(req.query.v || 'LwYMP8zhzeU').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 20);

@@ -1971,18 +1971,30 @@ class AntigravityBotEngine {
       if (action === 'cfg_yt_api') {
         this.pendingInput.set(chatKey, { type: 'cfg_yt_api', expiresAt: Date.now() + 15 * 60 * 1000 });
         await answerCb('Nhập YouTube Data API v3');
+        const baseUrl = String(process.env.RENDER_EXTERNAL_URL || 'https://vinceauto-backend.onrender.com').replace(/\/$/, '');
         await reply(
-          `📺 Dán **YouTube Data API v3** theo đúng mẫu 3 phần ngăn cách bởi dấu \`|\`:\n` +
-            `\`CLIENT_ID | CLIENT_SECRET | REFRESH_TOKEN\`\n\n` +
-            `(Tạo miễn phí 0đ tại Google Cloud Console → YouTube Data API v3 → OAuth Playground để lấy Refresh Token.)`
+          `📺 **CÀI YOUTUBE DATA API v3 (100% API chính thức, không dùng Playwright)**\n\n` +
+            `Dán theo **1 trong 2 cách**:\n` +
+            `• **Cách dễ (2 phần — 1 chạm tự lấy Refresh Token):**\n` +
+            `  \`CLIENT_ID | CLIENT_SECRET\`\n` +
+            `  *(Thêm Redirect URI trong Google Cloud Console: \`${baseUrl}/auth/youtube/callback\`)*\n` +
+            `• **Hoặc dán đủ 3 phần:**\n` +
+            `  \`CLIENT_ID | CLIENT_SECRET | REFRESH_TOKEN\``
         );
         return true;
       }
       if (action === 'cfg_tt_api') {
         this.pendingInput.set(chatKey, { type: 'cfg_tt_api', expiresAt: Date.now() + 15 * 60 * 1000 });
-        await answerCb('Nhập TikTok API Token');
+        await answerCb('Nhập TikTok Content Posting API');
+        const baseUrl = String(process.env.RENDER_EXTERNAL_URL || 'https://vinceauto-backend.onrender.com').replace(/\/$/, '');
         await reply(
-          `🎵 Dán **TikTok Access Token** (\`TIKTOK_ACCESS_TOKEN\` từ TikTok for Developers — scope \`video.upload\`) vào đây để tự đẩy video vào Bản nháp TikTok trên điện thoại 24/7:`
+          `🎵 **CÀI TIKTOK CONTENT POSTING API v2 (100% API chính thức, không dùng Playwright)**\n\n` +
+            `Dán theo **1 trong 2 cách**:\n` +
+            `• **Cách khuyên dùng (2 phần — tự gia hạn token 24/7):**\n` +
+            `  \`CLIENT_KEY | CLIENT_SECRET\`\n` +
+            `  *(Thêm Redirect URI trong TikTok for Developers: \`${baseUrl}/auth/tiktok/callback\`)*\n` +
+            `• **Hoặc dán trực tiếp Access Token (1 phần):**\n` +
+            `  \`TIKTOK_ACCESS_TOKEN\``
         );
         return true;
       }
@@ -2827,8 +2839,24 @@ class AntigravityBotEngine {
       }
       if (pending.type === 'cfg_yt_api') {
         const segs = raw.split('|').map((s) => s.trim()).filter(Boolean);
+        const baseUrl = String(process.env.RENDER_EXTERNAL_URL || 'https://vinceauto-backend.onrender.com').replace(/\/$/, '');
+        if (segs.length === 2) {
+          globalWorkflowStore.setCredentials({
+            YOUTUBE_CLIENT_ID: segs[0],
+            YOUTUBE_CLIENT_SECRET: segs[1],
+          });
+          process.env.YOUTUBE_CLIENT_ID = segs[0];
+          process.env.YOUTUBE_CLIENT_SECRET = segs[1];
+          void globalCloudBackup.push();
+          await reply(
+            `✅ Đã lưu **YouTube Client ID & Client Secret**!\n\n` +
+              `👉 Bấm nút bên dưới để **Đăng nhập Google 1 chạm** — server sẽ tự lấy & lưu \`YOUTUBE_REFRESH_TOKEN\` 24/7 cho bạn:`,
+            [[{ text: '🔗 Đăng nhập Google kết nối YouTube ngay', url: `${baseUrl}/auth/youtube` }]]
+          );
+          return true;
+        }
         if (segs.length < 3) {
-          await reply('⚠️ Chưa đủ 3 phần! Hãy gửi đúng mẫu: `CLIENT_ID | CLIENT_SECRET | REFRESH_TOKEN`');
+          await reply('⚠️ Hãy gửi `CLIENT_ID | CLIENT_SECRET` (2 phần) hoặc `CLIENT_ID | CLIENT_SECRET | REFRESH_TOKEN` (3 phần)!');
           return true;
         }
         globalWorkflowStore.setCredentials({
@@ -2841,12 +2869,45 @@ class AntigravityBotEngine {
         process.env.YOUTUBE_REFRESH_TOKEN = segs[2];
         void globalCloudBackup.push();
         await reply(
-          `✅ Đã lưu **YouTube Data API v3** & đồng bộ Cloud Backup!\nTừ giờ bot tự đăng **YouTube FULL & YouTube Shorts** 24/7 kể cả khi tắt laptop!`,
+          `✅ Đã lưu **YouTube Data API v3** & đồng bộ Cloud Backup!\nTừ giờ bot tự đăng **YouTube FULL & YouTube Shorts** qua API chính thức 24/7!`,
           [[{ text: '⚙️ Xem Cài đặt 24/7', callback_data: 'ag:cfg_cloud_menu' }, { text: '🏠 Menu', callback_data: 'ag:menu' }]]
         );
         return true;
       }
       if (pending.type === 'cfg_tt_api') {
+        const segs = raw.split('|').map((s) => s.trim()).filter(Boolean);
+        const baseUrl = String(process.env.RENDER_EXTERNAL_URL || 'https://vinceauto-backend.onrender.com').replace(/\/$/, '');
+        if (segs.length === 2) {
+          globalWorkflowStore.setCredentials({
+            TIKTOK_CLIENT_KEY: segs[0],
+            TIKTOK_CLIENT_SECRET: segs[1],
+          });
+          process.env.TIKTOK_CLIENT_KEY = segs[0];
+          process.env.TIKTOK_CLIENT_SECRET = segs[1];
+          void globalCloudBackup.push();
+          await reply(
+            `✅ Đã lưu **TikTok Client Key & Client Secret**!\n\n` +
+              `👉 Bấm nút bên dưới để **Đăng nhập TikTok 1 chạm** — server sẽ tự lấy Access Token + Refresh Token (tự gia hạn 24/7):`,
+            [[{ text: '🔗 Đăng nhập TikTok kết nối API ngay', url: `${baseUrl}/auth/tiktok` }]]
+          );
+          return true;
+        }
+        if (segs.length >= 3) {
+          globalWorkflowStore.setCredentials({
+            TIKTOK_CLIENT_KEY: segs[0],
+            TIKTOK_CLIENT_SECRET: segs[1],
+            TIKTOK_REFRESH_TOKEN: segs[2],
+          });
+          process.env.TIKTOK_CLIENT_KEY = segs[0];
+          process.env.TIKTOK_CLIENT_SECRET = segs[1];
+          process.env.TIKTOK_REFRESH_TOKEN = segs[2];
+          void globalCloudBackup.push();
+          await reply(
+            `✅ Đã lưu **TikTok Client Key + Secret + Refresh Token** & đồng bộ Cloud Backup!`,
+            [[{ text: '⚙️ Xem Cài đặt 24/7', callback_data: 'ag:cfg_cloud_menu' }, { text: '🏠 Menu', callback_data: 'ag:menu' }]]
+          );
+          return true;
+        }
         const tok = raw.trim();
         globalWorkflowStore.setCredentials({ TIKTOK_ACCESS_TOKEN: tok });
         process.env.TIKTOK_ACCESS_TOKEN = tok;
