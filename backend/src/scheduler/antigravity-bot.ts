@@ -1173,10 +1173,11 @@ class AntigravityBotEngine {
           'https://docs.google.com/spreadsheets/d/1-77Er_AWE7xOZID2jBC0JOKBpBt4BLo4zPtSI6as764/edit';
         const driveCfg = getChinaVideoDriveConfig();
         await reply(
-          `✅ Đã nhận **${urls.length} link mới** và lưu vào Google Sheet!\n` +
-            `📦 Kho hiện có: **${summary.totalLinks} link** (${summary.shopeeLinksCount} link Shopee Aff)\n` +
+          `✅ Đã nhận **${urls.length} link Affiliate** (Shopee / TikTok Shop) và lưu nguyên link vào Google Sheet!\n` +
+            `📦 Kho hiện có: **${summary.totalLinks} link** (${summary.shopeeLinksCount} Shopee • ${urls.filter((u) => /tiktok/i.test(u)).length} TikTok Shop mới thêm)\n` +
             `📊 Đồng bộ Google Sheet: ${syncedCount}/${urls.length} dòng thành công.\n\n` +
-            `${savedLines.slice(0, 8).join('\n')}`,
+            `${savedLines.slice(0, 12).join('\n')}` +
+            (savedLines.length > 12 ? `\n… và ${savedLines.length - 12} link khác đã lưu đầy đủ.` : ''),
           [
             [
               { text: '🛒 Gửi thêm link Aff', callback_data: 'ag:aff_link_mode' },
@@ -1238,12 +1239,60 @@ class AntigravityBotEngine {
     };
 
     const handleVideoLinkDownload = async (inputText: string) => {
-      const urlMatch = inputText.match(/https?:\/\/[^\s]+/i);
-      if (!urlMatch) {
+      const allUrls = Array.from(
+        new Set((inputText.match(/https?:\/\/[^\s]+/gi) || []).map((u) => u.replace(/[),.;]+$/, '')))
+      );
+      if (allUrls.length === 0) {
         await reply('⚠️ Chưa thấy link video hợp lệ. Hãy gửi link từ YouTube, Facebook, Douyin, TikTok hoặc phimai.upco.vn!');
         return;
       }
-      const videoUrl = urlMatch[0];
+
+      // MULTI-LINK BATCH MODE: 2+ video URLs sent at once -> DEFAULT ĐĂNG NGAY, spaced 1 hour apart!
+      if (allUrls.length >= 2) {
+        const targetLabel = isCatnAiBot
+          ? 'Fanpage Loài mèo gắn link'
+          : 'Tiểu Vinh review (Facebook + TikTok + YouTube)';
+        await reply(
+          `🚀 Đã nhận **${allUrls.length} link video** cùng lúc!\n` +
+            `• Chế độ mặc định: **ĐĂNG NGAY — cách nhau 1 tiếng / 1 bài** lên **${targetLabel}**\n` +
+            `• Giữ nguyên video & âm thanh gốc, tự làm sạch caption + bình luận 5 link Aff.\n` +
+            `⏳ Đang tải & xếp lịch lần lượt...`
+        );
+        const batchResults: string[] = [];
+        for (let i = 0; i < allUrls.length; i++) {
+          const vUrl = allUrls[i];
+          const delayMs = i * 60 * 60 * 1000;
+          const timeText = i === 0 ? 'NGAY BÂY GIỜ' : `sau +${i} tiếng`;
+          try {
+            const dl = await downloadVideoNoWatermark(vUrl);
+            const cleanTitle = await translateAndCleanCaption(dl.title);
+            globalSocialPublisher.schedulePartsEvery2Hours({
+              chatId: chatKey,
+              botToken,
+              title: cleanTitle,
+              parts: [{ partIndex: 0, totalParts: 1, filePath: dl.filePath }],
+              platforms: isCatnAiBot ? ['facebook_full'] : ['facebook_full', 'tiktok_full', 'youtube_full'],
+              intervalHours: 1,
+              startDelayMs: delayMs,
+              fullVideoPath: dl.filePath,
+              ...(isCatnAiBot
+                ? { targetFacebookPageId: '1282948524895927', targetFacebookPageName: 'Loài mèo gắn link' }
+                : {}),
+            });
+            cleanupOldPipelineMedia(45);
+            batchResults.push(`✅ #${i + 1} (${timeText}): **${cleanTitle.slice(0, 60)}**`);
+          } catch (err: any) {
+            batchResults.push(`❌ #${i + 1}: Lỗi tải ${vUrl.slice(0, 45)} (${err?.message || 'error'})`);
+          }
+        }
+        await reply(
+          `📋 **HOÀN TẤT XẾP LỊCH ${allUrls.length} VIDEO (CÁCH NHAU 1 TIẾNG/BÀI):**\n` +
+            batchResults.join('\n')
+        );
+        return;
+      }
+
+      const videoUrl = allUrls[0];
       await reply(`⏳ Đang tải video **KHÔNG LOGO** từ:\n${videoUrl}\n(Chờ vài giây nhé!)`);
       try {
         const dl = await downloadVideoNoWatermark(videoUrl);

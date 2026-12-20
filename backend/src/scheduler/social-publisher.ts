@@ -148,10 +148,11 @@ class SocialPublishScheduler {
     fullDriveFileId?: string;
     targetFacebookPageId?: string;
     targetFacebookPageName?: string;
+    startDelayMs?: number;
   }): IScheduledVideoPost[] {
     const list = this.readAll();
     const intervalMs = Math.max(1, options.intervalHours || 2) * 60 * 60 * 1000;
-    const baseTime = Date.now();
+    const baseTime = Date.now() + Math.max(0, options.startDelayMs || 0);
     const created: IScheduledVideoPost[] = [];
     const affComment = this.buildFiveAffLinksComment();
     const brandedTitle = replaceAudioBrandSignature(options.title);
