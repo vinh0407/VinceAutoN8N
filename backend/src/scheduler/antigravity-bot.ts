@@ -844,18 +844,6 @@ class AntigravityBotEngine {
         );
         return;
       }
-      if (isCatnAiBot) {
-        if (/https?:\/\/[^\s]+/i.test(raw)) {
-          if (/(shopee|shp\.ee|lazada|s\.click)/i.test(raw)) {
-            await reply('🛒 Link Affiliate bạn gửi sang bot riêng **@Aff_meo_bot** nhé! Ở đây chỉ cần dán Link Video để đăng thẳng lên Fanpage **Loài mèo gắn link**.');
-          } else {
-            await handleVideoLinkDownload(raw);
-          }
-          return true;
-        }
-        await showMainMenu();
-        return true;
-      }
       if (isChinaVideoBot) {
         const hasQr = fs.existsSync(getQrDonatePath());
         const driveCfg = getChinaVideoDriveConfig();
@@ -3378,18 +3366,10 @@ class AntigravityBotEngine {
       // CSV Affiliate Link Import -> Google Sheet (01_Kho_Link_Shopee_Affiliate)
       if (lowerName.endsWith('.csv') || (isUtilityBot && lowerName.endsWith('.txt'))) {
         if (isCatnAiBot) {
-        if (/https?:\/\/[^\s]+/i.test(raw)) {
-          if (/(shopee|shp\.ee|lazada|s\.click)/i.test(raw)) {
-            await reply('🛒 Link Affiliate bạn gửi sang bot riêng **@Aff_meo_bot** nhé! Ở đây chỉ cần dán Link Video để đăng thẳng lên Fanpage **Loài mèo gắn link**.');
-          } else {
-            await handleVideoLinkDownload(raw);
-          }
+          await reply('🛒 Link Affiliate & file CSV bạn gửi sang bot riêng **@Aff_meo_bot** nhé! Ở đây chỉ nhận Link Video / file Video để đăng thẳng lên Fanpage **Loài mèo gắn link**.');
           return true;
         }
-        await showMainMenu();
-        return true;
-      }
-      if (isChinaVideoBot) {
+        if (isChinaVideoBot) {
           await reply('🛒 Từ giờ link Affiliate & file CSV bạn gửi sang bot riêng **@Aff_meo_bot** nhé!');
           return true;
         }
