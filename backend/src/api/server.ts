@@ -60,6 +60,35 @@ export function createServer() {
     res.status(200).send('pong');
   });
 
+  // TikTok for Developers domain verification + required legal pages
+  app.get('/tiktokDUxKFObFTw2pKF4gxE1cFiXGZepeYP7X.txt', (req, res) => {
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.status(200).send('tiktok-developers-site-verification=DUxKFObFTw2pKF4gxE1cFiXGZepeYP7X');
+  });
+
+  app.get('/privacy', (req, res) => {
+    res.status(200).send(
+      '<!doctype html><html><head><meta charset="utf-8"><title>Privacy Policy — ChinaVideo Studio</title></head>' +
+        '<body style="font-family:sans-serif;max-width:720px;margin:40px auto;line-height:1.6;padding:0 16px;">' +
+        '<h1>Privacy Policy</h1>' +
+        '<p>ChinaVideo Studio is a personal content management tool used by its owner to upload and schedule videos to authorized social media accounts (TikTok, YouTube, Facebook).</p>' +
+        '<p>OAuth tokens are stored solely to perform user-initiated video uploads and are never shared with third parties.</p>' +
+        '<p>Users may revoke access at any time from their TikTok, Google, or Meta account security settings.</p>' +
+        '</body></html>'
+    );
+  });
+
+  app.get('/terms', (req, res) => {
+    res.status(200).send(
+      '<!doctype html><html><head><meta charset="utf-8"><title>Terms of Service — ChinaVideo Studio</title></head>' +
+        '<body style="font-family:sans-serif;max-width:720px;margin:40px auto;line-height:1.6;padding:0 16px;">' +
+        '<h1>Terms of Service</h1>' +
+        '<p>By using ChinaVideo Studio, you agree to upload only content that you own or have permission to publish and to comply with TikTok, YouTube, and Facebook platform policies.</p>' +
+        '<p>This service is provided for personal automation and workflow management.</p>' +
+        '</body></html>'
+    );
+  });
+
   // 1-Click OAuth2 Connect for YouTube Data API v3 (No Playwright!)
   const getPublicBaseUrl = (req: express.Request) => {
     const envUrl = String(process.env.RENDER_EXTERNAL_URL || '').trim().replace(/\/$/, '');
