@@ -173,6 +173,7 @@ export interface IVideoPipelineState {
   enableDubbing?: boolean; // false = keep original video audio
   dubLanguage?: 'vi' | 'en' | 'zh';
   workMode?: 'video' | 'podcast';
+  publishTargets?: { facebook: boolean; tiktok: boolean; youtube: boolean };
   lastRenderedParts?: Array<{ partIndex: number; totalParts: number; filePath: string; fileName?: string; driveFileId?: string; driveFileUrl?: string }>;
   fullVideoPath?: string;
   fullDriveFileId?: string;
@@ -897,21 +898,41 @@ class AntigravityBotEngine {
       }
     };
 
+    const getPublishTargets = (st: IVideoPipelineState) => {
+      if (!st.publishTargets) {
+        st.publishTargets = { facebook: true, tiktok: true, youtube: true };
+      }
+      return st.publishTargets;
+    };
+
+    const formatPublishTargetsShort = (t: { facebook: boolean; tiktok: boolean; youtube: boolean }) => {
+      const list = [t.facebook ? 'FB' : '', t.tiktok ? 'TikTok' : '', t.youtube ? 'YT' : ''].filter(Boolean);
+      return list.length > 0 ? list.join(' + ') : 'Chưa chọn kênh';
+    };
+
     const askVideoDurationPrompt = async (st: IVideoPipelineState, headerNote?: string) => {
       const totalSec = Math.round(st.durationSec || 0);
       const mins = Math.floor(totalSec / 60);
       const secs = totalSec % 60;
       const durText = mins > 0 ? `${mins}p${secs}s` : `${secs}s`;
       const est = (sec: number) => Math.max(1, Math.ceil(Math.max(1, totalSec) / sec));
+      const t = getPublishTargets(st);
+      const targetShort = formatPublishTargetsShort(t);
       await reply(
         `${headerNote ? `${headerNote}\n\n` : ''}` +
           `⏱️ **BƯỚC 1 — CHỌN THÔNG SỐ & SỐ PHÚT MỖI PHẦN**\n` +
           `• Video: **${replaceAudioBrandSignature(st.title).slice(0, 85)}** (${durText})\n` +
-          `• Chọn **FULL** → đăng toàn bộ cả 3 kênh (FB + TikTok + YT)\n` +
+          `• Kênh đăng ngay: **${targetShort}** (chạm nút bên dưới để bật/tắt 1, 2 hoặc 3 kênh)\n` +
+          `• Chọn **FULL** → đăng toàn bộ các kênh đã bật\n` +
           `• Chọn **Tách phút** → TikTok tách từng phần, FB & YT đăng FULL\n\n` +
           `👉 Hoặc bấm ngay nút lớn **🚀 ĐĂNG NGAY** bên trên nếu không cần chỉnh sửa!`,
         [
-          [{ text: `🚀 ĐĂNG NGAY — FULL GỐC (FB + TikTok + YT)`, callback_data: 'ag:vp_publish_now:quick_full' }],
+          [{ text: `🚀 ĐĂNG NGAY — FULL GỐC (${targetShort})`, callback_data: 'ag:vp_publish_now:quick_full' }],
+          [
+            { text: `${t.facebook ? '✅' : '⬜'} Facebook`, callback_data: 'ag:vp_pub_plat:fb:dur' },
+            { text: `${t.tiktok ? '✅' : '⬜'} TikTok`, callback_data: 'ag:vp_pub_plat:tt:dur' },
+            { text: `${t.youtube ? '✅' : '⬜'} YouTube`, callback_data: 'ag:vp_pub_plat:yt:dur' },
+          ],
           [{ text: `🎬 Chọn FULL (${durText}) → Mở tùy chọn Video / Podcast`, callback_data: 'ag:vp_dur:full' }],
           [
             { text: `⏱️ 2p/phần (→ ${est(120)}p)`, callback_data: 'ag:vp_dur:120' },
@@ -1008,9 +1029,11 @@ class AntigravityBotEngine {
       const totalSec = Math.round(st.durationSec || 0);
       const isFull = st.splitSeconds === 0;
       const estParts = !isFull ? Math.max(1, Math.ceil(Math.max(1, totalSec) / st.splitSeconds)) : 1;
+      const t = getPublishTargets(st);
+      const targetShort = formatPublishTargetsShort(t);
       const splitLabel = isFull
-        ? 'FULL (Đăng cả 3 kênh)'
-        : `${(st.splitSeconds / 60).toFixed(st.splitSeconds % 60 === 0 ? 0 : 1)}p/phần (TikTok ${estParts}p • FB/YT FULL)`;
+        ? `FULL (${targetShort})`
+        : `${(st.splitSeconds / 60).toFixed(st.splitSeconds % 60 === 0 ? 0 : 1)}p/phần (${[t.tiktok ? `TikTok ${estParts}p` : '', t.facebook ? 'FB FULL' : '', t.youtube ? 'YT FULL' : ''].filter(Boolean).join(' • ') || 'Chưa chọn kênh'})`;
       const mode = st.workMode || 'video';
       const isPodcast = mode === 'podcast';
       const dubOn = st.enableDubbing === true;
@@ -1022,13 +1045,19 @@ class AntigravityBotEngine {
         `${headerNote ? `${headerNote}\n\n` : ''}` +
         `⚙️ **CHẾ ĐỘ: ${isPodcast ? '🎧 TÁCH ÂM LÀM PODCAST' : '🎬 ĐĂNG VIDEO'}**\n` +
         `• Tiêu đề: **${replaceAudioBrandSignature(st.title).slice(0, 85)}**\n` +
+        `• Kênh đăng ngay: **${targetShort}**\n` +
         `• Thông số đăng: **${splitLabel}**\n` +
         `• Vietsub: **${subLabel}** | Lồng tiếng: **${dubLabel}**` +
         (dubOn ? `\n• Giọng: **${st.ttsVoice === 'random' ? '🎲 Random' : st.ttsVoice}** | Ngôn ngữ: **${langLabel}**` : '') +
-        `\n\n👉 Bấm nút lớn **🚀 ĐĂNG NGAY** bên trên để chạy & đăng luôn (tự dịch caption + xóa credit cũ), hoặc bấm chỉnh các tùy chọn bên dưới:`;
+        `\n\n👉 Chạm nút kênh để bật/tắt (1, 2 hoặc 3 kênh), rồi bấm nút lớn **🚀 ĐĂNG NGAY** bên trên để chạy & đăng luôn:`;
 
       const rows: Array<Array<{ text: string; callback_data: string }>> = [
-        [{ text: `🚀 ĐĂNG NGAY (${isPodcast ? 'PODCAST' : 'VIDEO'} • ${isFull ? 'FULL 3 KÊNH' : 'TÁCH TIKTOK + FULL FB/YT'})`, callback_data: 'ag:vp_publish_now:current' }],
+        [{ text: `🚀 ĐĂNG NGAY (${isPodcast ? 'PODCAST' : 'VIDEO'} • ${targetShort})`, callback_data: 'ag:vp_publish_now:current' }],
+        [
+          { text: `${t.facebook ? '✅' : '⬜'} Facebook`, callback_data: 'ag:vp_pub_plat:fb:board' },
+          { text: `${t.tiktok ? '✅' : '⬜'} TikTok`, callback_data: 'ag:vp_pub_plat:tt:board' },
+          { text: `${t.youtube ? '✅' : '⬜'} YouTube`, callback_data: 'ag:vp_pub_plat:yt:board' },
+        ],
         [
           { text: `${!isPodcast ? '✅ ' : ''}🎬 Đăng Video`, callback_data: 'ag:vp_mode:video' },
           { text: `${isPodcast ? '✅ ' : ''}🎧 Tách âm Podcast`, callback_data: 'ag:vp_mode:podcast' },
@@ -2023,7 +2052,7 @@ class AntigravityBotEngine {
         );
         return true;
       }
-      if (action === 'vp_dur' || action === 'vp_dur_menu' || action === 'vp_mode' || action === 'vp_dub_toggle' || action === 'vp_lang_toggle' || action === 'vp_publish_now' || action === 'vp_approve' || action === 'vp_approve_auto' || action === 'vp_auto_all' || action === 'vp_reject' || action === 'vp_plat' || action === 'vp_audio' || action === 'vp_stt' || action === 'vp_ai_edit' || action === 'vp_manual_edit' || action === 'vp_tts' || action === 'vp_voice_menu' || action === 'vp_set_voice' || action === 'vp_split' || action === 'vp_sub' || action === 'vp_blur' || action === 'vp_schedule_2h' || action === 'vp_render' || action === 'vp_full' || action === 'vp_podcast') {
+      if (action === 'vp_dur' || action === 'vp_dur_menu' || action === 'vp_mode' || action === 'vp_dub_toggle' || action === 'vp_lang_toggle' || action === 'vp_pub_plat' || action === 'vp_publish_now' || action === 'vp_approve' || action === 'vp_approve_auto' || action === 'vp_auto_all' || action === 'vp_reject' || action === 'vp_plat' || action === 'vp_audio' || action === 'vp_stt' || action === 'vp_ai_edit' || action === 'vp_manual_edit' || action === 'vp_tts' || action === 'vp_voice_menu' || action === 'vp_set_voice' || action === 'vp_split' || action === 'vp_sub' || action === 'vp_blur' || action === 'vp_schedule_2h' || action === 'vp_render' || action === 'vp_full' || action === 'vp_podcast') {
         const title = this.getHonorific(this.readStore(), chatKey);
         const st = this.videoPipelineByChat.get(chatKey);
         if (!st || !fs.existsSync(st.videoPath)) {
@@ -2062,7 +2091,27 @@ class AntigravityBotEngine {
           return true;
         }
 
+        if (action === 'vp_pub_plat') {
+          const [platKey, screen] = val.split(':');
+          const t = getPublishTargets(st);
+          if (platKey === 'fb') t.facebook = !t.facebook;
+          else if (platKey === 'tt') t.tiktok = !t.tiktok;
+          else if (platKey === 'yt') t.youtube = !t.youtube;
+          st.updatedAt = Date.now();
+          await answerCb(`Kênh đăng: ${formatPublishTargetsShort(t)}`);
+          if (screen === 'dur') await askVideoDurationPrompt(st);
+          else await showVideoPipelineBoard(st);
+          return true;
+        }
+
         if (action === 'vp_publish_now') {
+          const t = getPublishTargets(st);
+          if (!t.facebook && !t.tiktok && !t.youtube) {
+            await answerCb('Chưa chọn kênh đăng!');
+            await reply('⚠️ Bạn đang tắt cả 3 kênh! Hãy chạm bật ít nhất **1 kênh** (Facebook, TikTok hoặc YouTube) rồi bấm **🚀 ĐĂNG NGAY** nhé.');
+            await showVideoPipelineBoard(st);
+            return true;
+          }
           const isQuickFull = val === 'quick_full';
           if (isQuickFull) {
             st.splitSeconds = 0;
@@ -2075,11 +2124,13 @@ class AntigravityBotEngine {
           const chapterSec = isFull ? 0 : Math.max(45, st.splitSeconds);
           const cleanTitle = await translateAndCleanCaption(st.title);
           st.title = cleanTitle;
-          await answerCb('Đang xử lý & ĐĂNG NGAY!');
+          const targetShort = formatPublishTargetsShort(t);
+          await answerCb(`Đang xử lý & ĐĂNG NGAY (${targetShort})!`);
           await reply(
             `🚀 **ĐANG XỬ LÝ & ĐĂNG NGAY (${isPodcastMode ? 'PODCAST' : 'VIDEO'})**\n` +
               `• Caption đã dịch & xóa credit cũ: **${cleanTitle}**\n` +
-              `• Quy tắc đăng: **${isFull ? 'ĐĂNG FULL không duyệt cả 3 kênh (Facebook + TikTok + YouTube)' : 'TikTok đăng tách phút • Facebook & YouTube đăng FULL'}**\n` +
+              `• Kênh đăng đã chọn: **${targetShort}**\n` +
+              `• Quy tắc đăng: **${isFull ? `ĐĂNG FULL không duyệt (${targetShort})` : [t.tiktok ? 'TikTok tách phút' : '', t.facebook ? 'Facebook FULL' : '', t.youtube ? 'YouTube FULL' : ''].filter(Boolean).join(' • ')}**\n` +
               `• Tùy chọn: Vietsub **${st.addVietsub ? 'CÓ' : 'KHÔNG'}** • Lồng tiếng **${st.enableDubbing ? 'CÓ' : 'KHÔNG (Âm gốc)'}**\n\n` +
               `⏳ Đang xử lý & đẩy lên các nền tảng...`
           );
@@ -2113,9 +2164,10 @@ class AntigravityBotEngine {
             const safeName = cleanTitle.replace(/[^\p{L}\p{N}\s_-]/gu, '').trim().slice(0, 45) || 'TieuVinhReview';
             const fullPath = await concatVideoPartsToFull(parts.map((p) => p.filePath), `${safeName}_FULL`);
             st.fullVideoPath = fullPath || parts[0].filePath;
-            const targetPlatforms: PublishPlatform[] = isFull
-              ? ['facebook_full', 'tiktok_full', 'youtube_full']
-              : ['facebook_full', 'youtube_full', 'tiktok'];
+            const targetPlatforms: PublishPlatform[] = [];
+            if (t.facebook) targetPlatforms.push('facebook_full');
+            if (t.youtube) targetPlatforms.push('youtube_full');
+            if (t.tiktok) targetPlatforms.push(isFull ? 'tiktok_full' : 'tiktok');
 
             globalSocialPublisher.schedulePartsEvery2Hours({
               chatId: chatKey,
@@ -2127,12 +2179,18 @@ class AntigravityBotEngine {
               fullVideoPath: st.fullVideoPath,
             });
             cleanupOldPipelineMedia(45);
+            const summaryLines: string[] = [];
+            if (isFull) {
+              summaryLines.push(`• **${targetShort}:** ⏰ ĐANG ĐĂNG BẢN FULL NGAY (không cần duyệt)`);
+            } else {
+              const fullChans = [t.facebook ? 'Facebook' : '', t.youtube ? 'YouTube' : ''].filter(Boolean).join(' + ');
+              if (fullChans) summaryLines.push(`• **${fullChans}:** ⏰ ĐANG ĐĂNG BẢN FULL NGAY`);
+              if (t.tiktok) summaryLines.push(`• **TikTok:** ⏰ ĐANG ĐĂNG PHẦN 1 NGAY, các phần 2..${parts.length} hẹn giờ cách nhau **+2 tiếng**`);
+            }
             await reply(
               `🎉 **ĐÃ KÍCH HOẠT ĐĂNG NGAY!**\n` +
                 `• Tiêu đề: **${cleanTitle}**\n` +
-                (isFull
-                  ? `• **Facebook + TikTok + YouTube:** ⏰ ĐANG ĐĂNG BẢN FULL NGAY (không cần duyệt)`
-                  : `• **Facebook + YouTube:** ⏰ ĐANG ĐĂNG BẢN FULL NGAY\n• **TikTok:** ⏰ ĐANG ĐĂNG PHẦN 1 NGAY, các phần 2..${parts.length} hẹn giờ cách nhau **+2 tiếng**`)
+                summaryLines.join('\n')
             );
           } catch (err: any) {
             await reply(`❌ Lỗi khi đăng ngay: ${err?.message}`);
