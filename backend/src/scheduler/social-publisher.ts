@@ -7,6 +7,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { globalWorkflowStore } from '../storage/store.js';
 import { globalMMOVault } from '../storage/mmo-vault.js';
 import { globalAccountsStore } from '../storage/accounts-store.js';
+import { globalAutoCommentStore } from '../storage/auto-comment-store.js';
 import { deleteFileFromGoogleDrive } from '../utils/gdrive-storage.js';
 import { replaceAudioBrandSignature } from '../utils/video-pipeline.js';
 
@@ -14,6 +15,7 @@ const execFileAsync = promisify(execFile);
 
 export type PublishPlatform =
   | 'tiktok'
+  | 'tiktok_full'
   | 'youtube_shorts'
   | 'facebook_reels'
   | 'facebook_full'
@@ -69,45 +71,58 @@ class SocialPublishScheduler {
     fs.writeFileSync(p, JSON.stringify(list.slice(-200), null, 2));
   }
 
-  /** Pick up to 5 affiliate links from the Google Sheet / MMO Vault for Facebook & YouTube comments. */
-  buildFiveAffLinksComment(): { text: string; count: number; urls: string[] } {
+  /** Pick up to N affiliate links (randomly shuffled if randomAffLinkEnabled is ON) + any custom Auto-Comment templates! */
+  buildFiveAffLinksComment(): { text: string; count: number; urls: string[]; extraComments: string[] } {
+    const cfg = globalAutoCommentStore.read();
     const vault = globalMMOVault.read();
     const pool = vault.links.filter((l) => l.affiliateUrl || l.originalUrl);
-    if (pool.length === 0) {
+    const ordered = cfg.randomAffLinkEnabled
+      ? [...pool].sort(() => Math.random() - 0.5)
+      : pool;
+    const countLimit = Math.max(1, Math.min(10, cfg.affLinkCount || 5));
+    const picked = ordered.slice(0, countLimit);
+    const urls = picked.map((l) => l.affiliateUrl || l.originalUrl);
+    const randomOne = urls[0] || '';
+    const extraComments = (cfg.customComments || [])
+      .map((c) => c.replace(/\{\{\s*RANDOM_AFF_LINK\s*\}\}/gi, randomOne).trim())
+      .filter(Boolean);
+
+    if (picked.length === 0) {
       return {
-        text: '🛒 Xem thêm sản phẩm ưu đãi từ Tiểu Vinh review! (Gửi thêm link aff hoặc file CSV vào @ChinaVideo_bot để tự động điền 5 link bán hàng)',
+        text: extraComments[0] || '🛒 Xem thêm sản phẩm ưu đãi từ Tiểu Vinh review! (Gửi thêm link aff vào @Aff_meo_bot để tự động điền link)',
         count: 0,
         urls: [],
+        extraComments: extraComments.slice(1),
       };
     }
-    const picked = pool.slice(0, 5);
-    const urls = picked.map((l) => l.affiliateUrl || l.originalUrl);
     const lines = picked.map((l, idx) => `${idx + 1}. ${l.note && l.note.length < 60 ? `${l.note}: ` : ''}${l.affiliateUrl || l.originalUrl}`);
+    const prefix = extraComments.length > 0 ? `${extraComments[0]}\n\n` : '';
     return {
-      text: `🛒 5 LINK MUA HÀNG ƯU ĐÃI (Tiểu Vinh review):\n${lines.join('\n')}`,
+      text: `${prefix}🛒 ${picked.length} LINK MUA HÀNG ƯU ĐÃI${cfg.randomAffLinkEnabled ? ' (Random từ kho)' : ''}:\n${lines.join('\n')}`,
       count: picked.length,
       urls,
+      extraComments: extraComments.slice(1),
     };
   }
 
   buildCaption(title: string, partIndex: number, totalParts: number, platform: PublishPlatform): string {
-    const isFull = platform === 'facebook_full' || platform === 'youtube_full' || partIndex === 0;
+    const isFull = platform === 'facebook_full' || platform === 'youtube_full' || platform === 'tiktok_full' || partIndex === 0;
     const partTag = isFull ? ' (FULL)' : ` — Phần ${partIndex}`;
     const cleanTitle = replaceAudioBrandSignature(title).slice(0, 120);
-    if (platform === 'tiktok') {
-      return `${cleanTitle}${partTag} | Vinh Vinh Audio\n\n#xuhuong #ai #vinhvinhaudio #podcast #viral`;
+    if (platform === 'tiktok' || platform === 'tiktok_full') {
+      return `${cleanTitle}${partTag} | Tiểu Vinh review\n\n#xuhuong #ai #tieuvinhreview #vinhvinhaudio #viral`;
     }
     if (platform === 'youtube_shorts' || platform === 'facebook_reels') {
       return (
-        `${cleanTitle}${partTag} | Vinh Vinh Audio\n\n` +
-        `👇 5 link sản phẩm ưu đãi ở phần bình luận bên dưới!\n` +
-        `#xuhuong #ai #vinhvinhaudio #shorts #reels`
+        `${cleanTitle}${partTag} | Tiểu Vinh review\n\n` +
+        `👇 Link sản phẩm ưu đãi ở phần bình luận bên dưới!\n` +
+        `#xuhuong #ai #tieuvinhreview #shorts #reels`
       );
     }
     return (
-      `${cleanTitle}${partTag} | Vinh Vinh Audio\n\n` +
-      `👇 5 link sản phẩm ưu đãi ở phần bình luận bên dưới!\n` +
-      `#vinhvinhaudio #podcast #xuhuong #ai`
+      `${cleanTitle}${partTag} | Tiểu Vinh review\n\n` +
+      `👇 Link sản phẩm ưu đãi ở phần bình luận bên dưới!\n` +
+      `#tieuvinhreview #vinhvinhaudio #xuhuong #ai`
     );
   }
 
@@ -133,8 +148,12 @@ class SocialPublishScheduler {
     const affComment = this.buildFiveAffLinksComment();
     const brandedTitle = replaceAudioBrandSignature(options.title);
 
-    const fullPlatforms = options.platforms.filter((p) => p === 'facebook_full' || p === 'youtube_full');
-    const shortPlatforms = options.platforms.filter((p) => p !== 'facebook_full' && p !== 'youtube_full');
+    const fullPlatforms = options.platforms.filter(
+      (p) => p === 'facebook_full' || p === 'youtube_full' || p === 'tiktok_full'
+    );
+    const shortPlatforms = options.platforms.filter(
+      (p) => p !== 'facebook_full' && p !== 'youtube_full' && p !== 'tiktok_full'
+    );
 
     // Protect scheduled video files in data/media/scheduled/ so cleanupOldPipelineMedia(45) NEVER deletes Part 2..N before +2h/+4h/+6h!
     const scheduledDir = path.resolve(globalWorkflowStore.getDataDir(), 'media', 'scheduled');
@@ -547,12 +566,64 @@ class SocialPublishScheduler {
     }
   }
 
+  /**
+   * Auto-reply to new Facebook Fanpage comments using keyword -> template rules (runs every 5 min when enabled)
+   */
+  async pollAndAutoReplyFacebookComments(): Promise<{ checked: number; replied: number }> {
+    const cfg = globalAutoCommentStore.read();
+    if (!cfg.autoReplyEnabled) return { checked: 0, replied: 0 };
+    const creds = globalWorkflowStore.getCredentials() || {};
+    const targetPageId = String(creds.FACEBOOK_TIEU_VINH_PAGE_ID || process.env.FACEBOOK_TIEU_VINH_PAGE_ID || '1357489464122442').trim();
+    const tieuVinhAcc =
+      globalAccountsStore.findByPlatformAndIdentifier('facebook', targetPageId) ||
+      globalAccountsStore.findByPlatformAndIdentifier('facebook', 'tiểu vinh');
+    const pageId = String(tieuVinhAcc?.identifier || targetPageId).trim();
+    const pageToken = String(creds.FACEBOOK_TIEU_VINH_TOKEN || process.env.FACEBOOK_TIEU_VINH_TOKEN || tieuVinhAcc?.token || '').trim();
+    if (!pageToken) return { checked: 0, replied: 0 };
+
+    let checked = 0;
+    let replied = 0;
+    try {
+      const postsRes = await axios.get(
+        `https://graph.facebook.com/v20.0/${pageId}/feed?fields=id,comments.limit(15){id,message,from}&limit=8&access_token=${encodeURIComponent(pageToken)}`,
+        { timeout: 15000 }
+      );
+      const posts: any[] = postsRes.data?.data || [];
+      const vaultLinks = globalMMOVault.read().links.map((l) => l.affiliateUrl || l.originalUrl).filter(Boolean);
+      for (const post of posts) {
+        const comments: any[] = post?.comments?.data || [];
+        for (const cmt of comments) {
+          checked++;
+          const cid = String(cmt?.id || '');
+          const fromId = String(cmt?.from?.id || '');
+          const msg = String(cmt?.message || '').trim();
+          if (!cid || !msg || fromId === pageId) continue;
+          if (globalAutoCommentStore.read().repliedCommentIds.includes(cid)) continue;
+          const randomLink = vaultLinks.length > 0 ? vaultLinks[Math.floor(Math.random() * vaultLinks.length)] : '';
+          const replyText = globalAutoCommentStore.matchReplyRule(msg, randomLink);
+          if (!replyText) continue;
+          await axios
+            .post(`https://graph.facebook.com/v20.0/${cid}/comments`, { message: replyText, access_token: pageToken }, { timeout: 15000 })
+            .then(() => {
+              globalAutoCommentStore.markReplied(cid);
+              replied++;
+            })
+            .catch(() => undefined);
+        }
+      }
+    } catch {
+      // ignore transient graph errors
+    }
+    return { checked, replied };
+  }
+
   start() {
     if (this.timer) return;
     // Immediately run tick() on boot so overdue scheduled jobs never sit idle!
     void this.tick();
     this.timer = setInterval(() => void this.tick(), 60_000);
-    console.log('[SocialPublishScheduler] Started 2-hour staggered auto-publish scheduler (FB API + TikTok/YT Playwright)');
+    setInterval(() => void this.pollAndAutoReplyFacebookComments(), 5 * 60_000);
+    console.log('[SocialPublishScheduler] Started 2-hour auto-publish + 5-min Auto-Reply Comment scheduler');
   }
 }
 

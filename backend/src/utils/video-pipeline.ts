@@ -943,9 +943,27 @@ export function replaceAudioBrandSignature(text: string): string {
   const stopWords = new Set([
     'với', 'của', 'từ', 'tại', 'trên', 'bởi', 'là', 'về', 'trong', 'cho', 'đến', 'tới', 'cùng', 'và', 'hay', 'hoặc',
     'kênh', 'chế', 'độ', 'video', 'file', 'podcast', 'track', 'tách', 'bản', 'âm', 'thanh', 'nguồn', 'nền', 'nghe', 'xem',
+    'phim', 'truyện', 'sách', 'tập', 'số', 'phần', 'clip', 'bài', 'đăng',
   ]);
-  // Split around occurrences of "Audio" and replace only the 1-3 brand words immediately preceding "Audio"
-  return text.replace(/([\p{L}\p{N}]+(?:\s+[\p{L}\p{N}]+){0,4})\s+audio\b/giu, (fullMatch, before: string) => {
+
+  // 1. Replace "<Name> review" (e.g., "An An review", "Minh Minh review") -> "Tiểu Vinh review"
+  let out = text.replace(/([\p{L}\p{N}]+(?:\s+[\p{L}\p{N}]+){0,3})\s+review\b/giu, (fullMatch, before: string) => {
+    const tokens = before.trim().split(/\s+/);
+    let cut = tokens.length;
+    while (cut > 0 && tokens.length - cut < 2) {
+      const w = tokens[cut - 1].toLowerCase();
+      if (stopWords.has(w)) break;
+      cut--;
+    }
+    const keptPrefix = tokens.slice(0, cut).join(' ');
+    const brandTokens = tokens.slice(cut);
+    if (brandTokens.length === 0) return fullMatch;
+    if (brandTokens.join(' ').toLowerCase() === 'tiểu vinh') return fullMatch;
+    return `${keptPrefix ? `${keptPrefix} ` : ''}Tiểu Vinh review`;
+  });
+
+  // 2. Replace "<Name> Audio" (e.g., "Xuân Xuân Audio", "Cuốn Audio") -> "Vinh Vinh Audio" (preserve "Audio 11")
+  out = out.replace(/([\p{L}\p{N}]+(?:\s+[\p{L}\p{N}]+){0,4})\s+audio\b/giu, (fullMatch, before: string) => {
     const tokens = before.trim().split(/\s+/);
     let cut = tokens.length;
     while (cut > 0 && tokens.length - cut < 3) {
@@ -959,6 +977,39 @@ export function replaceAudioBrandSignature(text: string): string {
     if (brandTokens.join(' ').toLowerCase() === 'vinh vinh') return fullMatch;
     return `${keptPrefix ? `${keptPrefix} ` : ''}Vinh Vinh Audio`;
   });
+
+  return out;
+}
+
+/**
+ * Auto-translate caption/title to Vietnamese if foreign (if already Vietnamese -> keep as-is),
+ * and ALWAYS strip/replace old channel credits (e.g. "Audio 11, An An review" -> "Audio 11, Tiểu Vinh review").
+ */
+export async function translateAndCleanCaption(rawCaption: string): Promise<string> {
+  const clean = (rawCaption || '').trim();
+  if (!clean) return 'Tiểu Vinh review';
+  if (detectVietnameseLanguage(clean)) {
+    return replaceAudioBrandSignature(clean);
+  }
+  try {
+    const aiRes = await globalAIRouter.routeAndExecute(
+      [
+        {
+          role: 'system',
+          content:
+            'Dịch ngắn gọn, tự nhiên tiêu đề/caption video này sang tiếng Việt (chỉ trả về đúng 1 dòng tiêu đề tiếng Việt, không giải thích). Nếu có tên kênh/review cũ thì đổi thành "Tiểu Vinh review".',
+        },
+        { role: 'user', content: clean.slice(0, 300) },
+      ],
+      'auto',
+      'agy',
+      { temperature: 0.3, timeoutMs: 12000 }
+    );
+    const translated = (aiRes.text || '').trim().replace(/^["']|["']$/g, '');
+    return replaceAudioBrandSignature(translated || clean);
+  } catch {
+    return replaceAudioBrandSignature(clean);
+  }
 }
 
 export function sanitizeVietnameseCredits(text: string, brandName = 'Vinh Vinh Audio'): { cleaned: string; replacedCount: number } {
@@ -1940,10 +1991,12 @@ export async function processFullVideoInChapters(options: {
   sourceVideoPath: string;
   orientation: VideoOrientation;
   targetPlatform: VideoTargetPlatform;
-  chapterSeconds?: number; // default 150s (2.5 minutes — right in 2-3 min range!)
+  chapterSeconds?: number; // 0 = FULL (1 single video); >0 = split into N chapters
   maxSourceSeconds?: number; // 0/undefined = FULL entire video; >0 = process only first N seconds
   ttsEngine?: TtsEnginePreference;
   ttsVoice?: string; // 'random' picks 1 random voice from KorvaTTS 10 voices
+  enableDubbing?: boolean; // false = keep original video audio untouched (even in Podcast mode!)
+  dubLanguage?: 'vi' | 'en' | 'zh';
   addVietsub?: boolean;
   blurBackground?: boolean;
   usePodcastBackground?: boolean;
@@ -2010,6 +2063,47 @@ export async function processFullVideoInChapters(options: {
       { timeout: 60000 }
     );
 
+    const wantDubbing = options.enableDubbing !== false;
+    const wantSub = options.addVietsub !== false;
+
+    // Fast path: Keep original audio & no Vietsub -> skip STT/TTS completely!
+    if (!wantDubbing && !wantSub) {
+      let visualSource = options.sourceVideoPath;
+      let tempVideoSlice = '';
+      if (!options.usePodcastBackground) {
+        tempVideoSlice = path.join(dir, `chap_${i + 1}_vid_${stamp}.mp4`);
+        await execFileAsync(
+          ffmpeg,
+          ['-y', '-ss', String(startSec), '-t', String(Math.max(segLen, 10)), '-i', options.sourceVideoPath, '-c', 'copy', tempVideoSlice],
+          { timeout: 60000 }
+        );
+        if (fs.existsSync(tempVideoSlice) && fs.statSync(tempVideoSlice).size > 5000) visualSource = tempVideoSlice;
+      }
+      const rendered = await renderFinalVideos({
+        sourceVideoPath: visualSource,
+        voiceAudioPath: chapAudioPath,
+        orientation: options.orientation,
+        targetPlatform: options.targetPlatform,
+        splitSeconds: 0,
+        blurBackground: options.blurBackground,
+        usePodcastBackground: options.usePodcastBackground,
+        bgStartSec: bgCursorSec,
+        partTag: `p${i + 1}`,
+      });
+      if (rendered[0]) {
+        bgCursorSec += Math.max(15, rendered[0].durationSec || segLen);
+        const part: IRenderedVideoPart = { ...rendered[0], partIndex: i + 1, totalParts: totalChapters };
+        allParts.push(part);
+        if (options.onPartReady) {
+          await options.onPartReady({ part, script: '', ttsEngineUsed: 'Âm thanh gốc', voiceName: 'Âm thanh gốc' });
+        }
+      }
+      for (const f of [chapAudioPath, tempVideoSlice]) {
+        if (f && fs.existsSync(f)) try { fs.unlinkSync(f); } catch { /* ignore */ }
+      }
+      continue;
+    }
+
     // 2. Chunked Cloudflare Whisper STT on this chapter (with exact [start, end] timestamps!)
     const stt = await transcribeAudioToText(chapAudioPath);
     if (!stt.text || stt.engine === 'fallback-empty') {
@@ -2023,7 +2117,18 @@ export async function processFullVideoInChapters(options: {
     let voiceLabelUsed = chosenVoiceObj.label;
     let lipSyncSegments: Array<{ start: number; end: number; text: string }> | undefined;
 
-    if (!options.usePodcastBackground) {
+    if (!wantDubbing) {
+      // Keep original video audio untouched (even in Podcast mode!), only burn Vietsub with credits cleaned!
+      finalVoicePath = chapAudioPath;
+      chapScript = sanitizeVietnameseCredits(stt.text, 'Tiểu Vinh review').cleaned;
+      lipSyncSegments = stt.segments.map((s) => ({
+        start: s.start,
+        end: s.end,
+        text: sanitizeVietnameseCredits(s.text, 'Tiểu Vinh review').cleaned,
+      }));
+      ttsEngineUsed = 'Âm thanh gốc';
+      voiceLabelUsed = 'Âm thanh gốc';
+    } else if (!options.usePodcastBackground) {
       // === CHẾ ĐỘ PHIM (AI TRUNG QUỐC / PHIM CÓ HOẶC CHƯA LỒNG TIẾNG) ===
       const alreadyVietnamese = detectVietnameseLanguage(stt.text);
       if (alreadyVietnamese) {
