@@ -33,6 +33,8 @@ export interface IScheduledVideoPost {
   affLinks?: string[];
   videoPath: string;
   driveFileId?: string;
+  targetFacebookPageId?: string;
+  targetFacebookPageName?: string;
   scheduledAt: string; // ISO string (Part 1 = immediate, then 2 hours apart!)
   status: 'scheduled' | 'published' | 'notified' | 'failed';
   postUrl?: string;
@@ -102,10 +104,17 @@ class SocialPublishScheduler {
     };
   }
 
-  buildCaption(title: string, partIndex: number, totalParts: number, platform: PublishPlatform): string {
+  buildCaption(title: string, partIndex: number, totalParts: number, platform: PublishPlatform, brandName?: string): string {
     const isFull = platform === 'facebook_full' || platform === 'youtube_full' || platform === 'tiktok_full' || partIndex === 0;
     const partTag = isFull ? ' (FULL)' : ` — Phần ${partIndex}`;
     const cleanTitle = replaceAudioBrandSignature(title).slice(0, 120);
+    if (brandName && /loài mèo gắn link/i.test(brandName)) {
+      return (
+        `${cleanTitle}\n\n` +
+        `👇 Link sản phẩm ưu đãi ở phần bình luận bên dưới!\n` +
+        `#loaimeoganlink #xuhuong #viral #review`
+      );
+    }
     if (platform === 'tiktok' || platform === 'tiktok_full') {
       return `${cleanTitle}${partTag} | Tiểu Vinh review\n\n#xuhuong #ai #tieuvinhreview #vinhvinhaudio #viral`;
     }
@@ -137,6 +146,8 @@ class SocialPublishScheduler {
     intervalHours?: number;
     fullVideoPath?: string;
     fullDriveFileId?: string;
+    targetFacebookPageId?: string;
+    targetFacebookPageName?: string;
   }): IScheduledVideoPost[] {
     const list = this.readAll();
     const intervalMs = Math.max(1, options.intervalHours || 2) * 60 * 60 * 1000;
@@ -179,11 +190,13 @@ class SocialPublishScheduler {
           partIndex: 0, // 0 = FULL video
           totalParts: 1,
           title: brandedTitle,
-          caption: this.buildCaption(brandedTitle, 0, 1, plat),
+          caption: this.buildCaption(brandedTitle, 0, 1, plat, options.targetFacebookPageName),
           commentText: affComment.text,
           affLinks: affComment.urls,
           videoPath: effectiveFullPath,
           driveFileId: options.fullDriveFileId,
+          targetFacebookPageId: options.targetFacebookPageId,
+          targetFacebookPageName: options.targetFacebookPageName,
           scheduledAt: new Date(baseTime).toISOString(),
           status: 'scheduled',
           createdAt: new Date().toISOString(),
@@ -229,23 +242,27 @@ class SocialPublishScheduler {
 
   private async publishToFacebookPage(job: IScheduledVideoPost): Promise<{ ok: boolean; postUrl?: string; error?: string }> {
     const creds = globalWorkflowStore.getCredentials() || {};
-    const targetPageId = String(
-      creds.FACEBOOK_TIEU_VINH_PAGE_ID || process.env.FACEBOOK_TIEU_VINH_PAGE_ID || '1357489464122442'
-    ).trim();
-    // Look up "Tiểu Vinh review" (1357489464122442) specifically — NEVER fall back to another page like Loài mèo gắn link!
-    const tieuVinhAcc =
-      globalAccountsStore.findByPlatformAndIdentifier('facebook', targetPageId) ||
-      globalAccountsStore.findByPlatformAndIdentifier('facebook', 'tiểu vinh');
-    const pageId = String(tieuVinhAcc?.identifier || targetPageId).trim();
-    const pageToken = String(
-      creds.FACEBOOK_TIEU_VINH_TOKEN || process.env.FACEBOOK_TIEU_VINH_TOKEN || tieuVinhAcc?.token || ''
-    ).trim();
+    const customPageId = String(job.targetFacebookPageId || '').trim();
+    const targetPageId =
+      customPageId ||
+      String(creds.FACEBOOK_TIEU_VINH_PAGE_ID || process.env.FACEBOOK_TIEU_VINH_PAGE_ID || '1357489464122442').trim();
+    const isCatnAiPage = customPageId === '1282948524895927' || /loài mèo gắn link/i.test(job.targetFacebookPageName || '');
+    const pageAcc = isCatnAiPage
+      ? globalAccountsStore.findByPlatformAndIdentifier('facebook', '1282948524895927') ||
+        globalAccountsStore.findByPlatformAndIdentifier('facebook', 'loài mèo')
+      : globalAccountsStore.findByPlatformAndIdentifier('facebook', targetPageId) ||
+        globalAccountsStore.findByPlatformAndIdentifier('facebook', 'tiểu vinh');
+    const pageId = String(pageAcc?.identifier || targetPageId).trim();
+    const pageToken = isCatnAiPage
+      ? String(creds.FACEBOOK_CATNAI_TOKEN || process.env.FACEBOOK_CATNAI_TOKEN || pageAcc?.token || '').trim()
+      : String(creds.FACEBOOK_TIEU_VINH_TOKEN || process.env.FACEBOOK_TIEU_VINH_TOKEN || pageAcc?.token || '').trim();
+    const pageLabel = isCatnAiPage ? 'Loài mèo gắn link (1282948524895927)' : 'Tiểu Vinh review (1357489464122442)';
 
     if (!pageToken || !fs.existsSync(job.videoPath)) {
       return {
         ok: false,
         error: !pageToken
-          ? 'Chưa có Facebook Page Access Token cho Tiểu Vinh review (1357489464122442)'
+          ? `Chưa có Facebook Page Access Token cho ${pageLabel}`
           : `Không tìm thấy file video: ${path.basename(job.videoPath)}`,
       };
     }
@@ -253,8 +270,8 @@ class SocialPublishScheduler {
     try {
       const form = new FormData();
       form.append('access_token', pageToken);
-      const labelTag = job.partIndex === 0 ? '(FULL)' : `(Phần ${job.partIndex})`;
-      form.append('title', `${replaceAudioBrandSignature(job.title)} ${labelTag}`);
+      const labelTag = isCatnAiPage ? '' : job.partIndex === 0 ? ' (FULL)' : ` (Phần ${job.partIndex})`;
+      form.append('title', `${replaceAudioBrandSignature(job.title)}${labelTag}`.slice(0, 250));
       form.append('description', job.caption);
       form.append('source', new Blob([fs.readFileSync(job.videoPath)], { type: 'video/mp4' }), path.basename(job.videoPath));
 

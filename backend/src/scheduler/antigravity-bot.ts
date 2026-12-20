@@ -731,11 +731,16 @@ class AntigravityBotEngine {
     const affMeoToken = String(
       globalWorkflowStore.getCredentials()?.AFF_MEO_BOT_TOKEN || process.env.AFF_MEO_BOT_TOKEN || ''
     ).trim();
+    const catnAiToken = String(
+      globalWorkflowStore.getCredentials()?.CATNAI_BOT_TOKEN || process.env.CATNAI_BOT_TOKEN || ''
+    ).trim();
     const isChinaVideoBot =
       botToken.startsWith('9233303310:') || (Boolean(chinaVideoToken) && botToken === chinaVideoToken);
     const isAffMeoBot =
       botToken.startsWith('9116580784:') || (Boolean(affMeoToken) && botToken === affMeoToken);
-    const isUtilityBot = isChinaVideoBot || isAffMeoBot;
+    const isCatnAiBot =
+      botToken.startsWith('8280330775:') || (Boolean(catnAiToken) && botToken === catnAiToken);
+    const isUtilityBot = isChinaVideoBot || isAffMeoBot || isCatnAiBot;
 
     const reply = async (text: string, inlineKeyboard?: Array<Array<{ text: string; callback_data?: string; url?: string }>>) => {
       const safeText = text.length > 3950 ? `${text.slice(0, 3920)}\n...(đã rút gọn)` : text;
@@ -784,6 +789,25 @@ class AntigravityBotEngine {
     };
 
     const showMainMenu = async () => {
+      if (isCatnAiBot) {
+        const postsSheetUrl =
+          globalMMOVault.read().sheets.videoKoc?.url ||
+          'https://docs.google.com/spreadsheets/d/1-77Er_AWE7xOZID2jBC0JOKBpBt4BLo4zPtSI6as764/edit';
+        const fbUrl = 'https://www.facebook.com/1282948524895927';
+        await reply(
+          `🐱 **LOÀI MÈO GẮN LINK — ĐĂNG NHANH (@CatnAI_bot)**\n` +
+            `• Chỉ cần **gửi thẳng Link Video** (TikTok / Douyin / Facebook / YouTube) hoặc **gửi File Video** vào đây!\n` +
+            `• Bot tự động: **Tải không logo → Giữ nguyên video & âm thanh gốc → Đăng thẳng lên Fanpage "Loài mèo gắn link" + tự bình luận 5 link Aff từ kho @Aff_meo_bot**.\n` +
+            `• Không cần chỉnh sửa hay bấm duyệt nhiều bước!`,
+          [
+            [
+              { text: '🐱 Mở Trang Loài mèo gắn link', url: fbUrl },
+              { text: '📝 Sheet Bài Đã Đăng', url: postsSheetUrl },
+            ],
+          ]
+        );
+        return;
+      }
       if (isAffMeoBot) {
         const vault = globalMMOVault.read();
         const affSheetUrl =
@@ -819,6 +843,18 @@ class AntigravityBotEngine {
           ]
         );
         return;
+      }
+      if (isCatnAiBot) {
+        if (/https?:\/\/[^\s]+/i.test(raw)) {
+          if (/(shopee|shp\.ee|lazada|s\.click)/i.test(raw)) {
+            await reply('🛒 Link Affiliate bạn gửi sang bot riêng **@Aff_meo_bot** nhé! Ở đây chỉ cần dán Link Video để đăng thẳng lên Fanpage **Loài mèo gắn link**.');
+          } else {
+            await handleVideoLinkDownload(raw);
+          }
+          return true;
+        }
+        await showMainMenu();
+        return true;
       }
       if (isChinaVideoBot) {
         const hasQr = fs.existsSync(getQrDonatePath());
@@ -908,6 +944,29 @@ class AntigravityBotEngine {
     const formatPublishTargetsShort = (t: { facebook: boolean; tiktok: boolean; youtube: boolean }) => {
       const list = [t.facebook ? 'FB' : '', t.tiktok ? 'TikTok' : '', t.youtube ? 'YT' : ''].filter(Boolean);
       return list.length > 0 ? list.join(' + ') : 'Chưa chọn kênh';
+    };
+
+    const publishDirectToCatnAiPage = async (st: IVideoPipelineState, sourceNote?: string) => {
+      const cleanTitle = await translateAndCleanCaption(st.title);
+      st.title = cleanTitle;
+      await reply(
+        `${sourceNote ? `${sourceNote}\n\n` : ''}` +
+          `🚀 **ĐANG ĐĂNG THẲNG LÊN FANPAGE "LOÀI MÈO GẮN LINK"**\n` +
+          `• Tiêu đề: **${cleanTitle}**\n` +
+          `• Chế độ: Giữ nguyên video & âm thanh gốc (không chỉnh sửa) + tự bình luận 5 link Aff từ kho @Aff_meo_bot\n` +
+          `⏳ Vui lòng chờ vài giây...`
+      );
+      globalSocialPublisher.schedulePartsEvery2Hours({
+        chatId: chatKey,
+        botToken,
+        title: cleanTitle,
+        parts: [{ partIndex: 0, totalParts: 1, filePath: st.videoPath }],
+        platforms: ['facebook_full'],
+        intervalHours: 2,
+        fullVideoPath: st.videoPath,
+        targetFacebookPageId: '1282948524895927',
+        targetFacebookPageName: 'Loài mèo gắn link',
+      });
     };
 
     const askVideoDurationPrompt = async (st: IVideoPipelineState, headerNote?: string) => {
@@ -1235,6 +1294,13 @@ class AntigravityBotEngine {
             dl.filePath,
             `✅ Video KHÔNG LOGO (${dl.platform.toUpperCase()} • ${Math.round(dl.durationSec)}s): ${dl.title}`
           );
+        }
+        if (isCatnAiBot) {
+          await publishDirectToCatnAiPage(
+            state,
+            `✅ Đã tải xong video không logo (${(dl.sizeBytes / 1024 / 1024).toFixed(1)} MB)!`
+          );
+          return;
         }
         await askVideoDurationPrompt(
           state,
@@ -3102,6 +3168,10 @@ class AntigravityBotEngine {
         updatedAt: Date.now(),
       };
       this.videoPipelineByChat.set(chatKey, state);
+      if (isCatnAiBot) {
+        await publishDirectToCatnAiPage(state, `✅ Đã nhận video gửi trực tiếp (${(file.buffer.length / 1024 / 1024).toFixed(1)} MB)!`);
+        return true;
+      }
       await askVideoDurationPrompt(state, `✅ Đã nhận video gửi trực tiếp (${(file.buffer.length / 1024 / 1024).toFixed(1)} MB)!`);
       return true;
     }
@@ -3307,7 +3377,19 @@ class AntigravityBotEngine {
 
       // CSV Affiliate Link Import -> Google Sheet (01_Kho_Link_Shopee_Affiliate)
       if (lowerName.endsWith('.csv') || (isUtilityBot && lowerName.endsWith('.txt'))) {
-        if (isChinaVideoBot) {
+        if (isCatnAiBot) {
+        if (/https?:\/\/[^\s]+/i.test(raw)) {
+          if (/(shopee|shp\.ee|lazada|s\.click)/i.test(raw)) {
+            await reply('🛒 Link Affiliate bạn gửi sang bot riêng **@Aff_meo_bot** nhé! Ở đây chỉ cần dán Link Video để đăng thẳng lên Fanpage **Loài mèo gắn link**.');
+          } else {
+            await handleVideoLinkDownload(raw);
+          }
+          return true;
+        }
+        await showMainMenu();
+        return true;
+      }
+      if (isChinaVideoBot) {
           await reply('🛒 Từ giờ link Affiliate & file CSV bạn gửi sang bot riêng **@Aff_meo_bot** nhé!');
           return true;
         }
@@ -3348,6 +3430,10 @@ class AntigravityBotEngine {
           updatedAt: Date.now(),
         };
         this.videoPipelineByChat.set(chatKey, state);
+        if (isCatnAiBot) {
+          await publishDirectToCatnAiPage(state, `✅ Đã nhận file video "${fileName}" (${(file.buffer.length / 1024 / 1024).toFixed(1)} MB)!`);
+          return true;
+        }
         await askVideoDurationPrompt(state, `✅ Đã nhận file video "${fileName}" (${(file.buffer.length / 1024 / 1024).toFixed(1)} MB)!`);
         return true;
       }
@@ -3407,6 +3493,18 @@ class AntigravityBotEngine {
       if (isAffMeoBot) {
         if (/https?:\/\/[^\s]+/i.test(raw)) {
           await handleAffLinkSubmission(raw);
+          return true;
+        }
+        await showMainMenu();
+        return true;
+      }
+      if (isCatnAiBot) {
+        if (/https?:\/\/[^\s]+/i.test(raw)) {
+          if (/(shopee|shp\.ee|lazada|s\.click)/i.test(raw)) {
+            await reply('🛒 Link Affiliate bạn gửi sang bot riêng **@Aff_meo_bot** nhé! Ở đây chỉ cần dán Link Video để đăng thẳng lên Fanpage **Loài mèo gắn link**.');
+          } else {
+            await handleVideoLinkDownload(raw);
+          }
           return true;
         }
         await showMainMenu();
