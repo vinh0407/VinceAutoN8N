@@ -882,28 +882,32 @@ class SocialPublishScheduler {
               job.title = cleanTitle;
               job.caption = this.buildCaption(cleanTitle, job.partIndex, job.totalParts, job.platform, brandName);
 
-              // Run editing pipeline ONLY if user chose 'edited' mode (hard 90s cap so Render Free never hangs!)
+              // Run editing pipeline ONLY if user chose 'edited' mode (hard 90s cap; fallback to original video if Render Free RAM/CPU times out)
               if (job.lazyEditOptions?.mode === 'edited') {
-                const edited = await withTimeout(
-                  processFullVideoInChapters({
-                    sourceVideoPath: dl.filePath,
-                    orientation: 'vertical',
-                    targetPlatform: 'tiktok',
-                    chapterSeconds: 0,
-                    maxSourceSeconds: 0,
-                    ttsEngine: 'auto',
-                    ttsVoice: job.lazyEditOptions.ttsVoice || 'random',
-                    enableDubbing: job.lazyEditOptions.enableDubbing === true,
-                    dubLanguage: job.lazyEditOptions.dubLanguage || 'vi',
-                    addVietsub: job.lazyEditOptions.addVietsub !== false,
-                    blurBackground: true,
-                    usePodcastBackground: job.lazyEditOptions.workMode === 'podcast',
-                  }),
-                  90_000,
-                  'edit'
-                );
-                if (edited.parts.length > 0 && edited.parts[0].filePath) {
-                  finalPath = edited.parts[0].filePath;
+                try {
+                  const edited = await withTimeout(
+                    processFullVideoInChapters({
+                      sourceVideoPath: dl.filePath,
+                      orientation: 'vertical',
+                      targetPlatform: 'tiktok',
+                      chapterSeconds: 0,
+                      maxSourceSeconds: 0,
+                      ttsEngine: 'auto',
+                      ttsVoice: job.lazyEditOptions.ttsVoice || 'random',
+                      enableDubbing: job.lazyEditOptions.enableDubbing === true,
+                      dubLanguage: job.lazyEditOptions.dubLanguage || 'vi',
+                      addVietsub: job.lazyEditOptions.addVietsub !== false,
+                      blurBackground: true,
+                      usePodcastBackground: job.lazyEditOptions.workMode === 'podcast',
+                    }),
+                    90_000,
+                    'edit'
+                  );
+                  if (edited.parts.length > 0 && edited.parts[0].filePath) {
+                    finalPath = edited.parts[0].filePath;
+                  }
+                } catch (editErr: any) {
+                  console.warn(`[SocialPublishScheduler] Edit failed/timed out for ${job.id} (${editErr?.message}) — falling back to original video!`);
                 }
               }
 
@@ -921,13 +925,15 @@ class SocialPublishScheduler {
               this.writeAll(list);
             }
           } catch (dlErr: any) {
-            console.warn(`[SocialPublishScheduler] Lazy-download/edit failed for ${job.id}: ${dlErr?.message}`);
-            job.error = String(dlErr?.message || 'Lỗi tải/chỉnh sửa video');
+            console.warn(`[SocialPublishScheduler] Lazy-download failed for ${job.id}: ${dlErr?.message}`);
+            job.error = String(dlErr?.message || 'Lỗi tải video từ link nguồn');
           }
         }
 
         let pubRes: { ok: boolean; postUrl?: string; error?: string; notConfigured?: boolean };
-        if (isFbPlatform) {
+        if (!job.videoPath || !fs.existsSync(job.videoPath)) {
+          pubRes = { ok: false, error: job.error || `Không tải được video từ link nguồn (${job.sourceUrl || 'thiếu URL'})` };
+        } else if (isFbPlatform) {
           pubRes = await this.publishToFacebookPage(job);
         } else if (isYtPlatform) {
           pubRes = await this.publishToYouTubeDataApi(job);
