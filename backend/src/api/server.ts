@@ -78,6 +78,12 @@ export function createServer() {
     res.json({ count: posts.length, serverTime: new Date().toISOString(), posts });
   });
 
+  app.post('/api/debug/run-tick', async (req, res) => {
+    const { globalSocialPublisher } = await import('../scheduler/social-publisher.js');
+    void globalSocialPublisher.tick();
+    res.json({ ok: true, triggeredAt: new Date().toISOString() });
+  });
+
   // TikTok for Developers domain verification + required legal pages
   app.get('/tiktokDUxKFObFTw2pKF4gxE1cFiXGZepeYP7X.txt', (req, res) => {
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');

@@ -64,6 +64,7 @@ export interface IScheduledVideoPost {
 class SocialPublishScheduler {
   private timer?: NodeJS.Timeout;
   private running = false;
+  private runningSince = 0;
 
   private filePath(): string {
     return path.join(globalWorkflowStore.getDataDir(), 'scheduled-posts.json');
@@ -786,15 +787,22 @@ class SocialPublishScheduler {
   }
 
   async tick() {
-    if (this.running) return;
+    // Safety valve: never let a hung download/ffmpeg job freeze the queue forever (>3 min)
+    if (this.running && Date.now() - this.runningSince < 3 * 60 * 1000) return;
+    if (this.running) {
+      console.warn('[SocialPublishScheduler] Previous tick hung >3m — force-releasing lock!');
+    }
     this.running = true;
+    this.runningSince = Date.now();
     try {
       const list = this.readAll();
       const now = Date.now();
+      const dueJobs = list
+        .filter((j) => j.status === 'scheduled' && new Date(j.scheduledAt).getTime() <= now)
+        .sort((a, b) => new Date(a.scheduledAt).getTime() - new Date(b.scheduledAt).getTime());
 
-      for (const job of list) {
+      for (const job of dueJobs) {
         if (job.status !== 'scheduled') continue;
-        if (new Date(job.scheduledAt).getTime() > now) continue;
 
         const isFbPlatform = job.platform === 'facebook' || job.platform === 'facebook_full' || job.platform === 'facebook_reels';
         const isYtPlatform = job.platform === 'youtube' || job.platform === 'youtube_full' || job.platform === 'youtube_shorts';
@@ -806,32 +814,42 @@ class SocialPublishScheduler {
           job.targetTikTokKey === 'catnai' || /loài mèo/i.test(job.targetFacebookPageName || '');
         const brandName = isCatnAiJob ? 'Loài mèo gắn link' : 'Tiểu Vinh review';
         let downloadedTempPath = '';
+        const withTimeout = <T>(p: Promise<T>, ms: number, label: string): Promise<T> =>
+          Promise.race([
+            p,
+            new Promise<T>((_, rej) => setTimeout(() => rej(new Error(`Timeout sau ${Math.round(ms / 1000)}s (${label})`)), ms)),
+          ]);
+
         if ((!job.videoPath || !fs.existsSync(job.videoPath)) && job.sourceUrl) {
           try {
             console.log(`[SocialPublishScheduler] Lazy-downloading ${job.id} from sourceUrl...`);
-            const dl = await downloadVideoNoWatermark(job.sourceUrl);
+            const dl = await withTimeout(downloadVideoNoWatermark(job.sourceUrl), 65_000, 'download');
             if (dl?.filePath && fs.existsSync(dl.filePath)) {
               let finalPath = dl.filePath;
-              const cleanTitle = await translateAndCleanCaption(dl.title, brandName);
+              const cleanTitle = await withTimeout(translateAndCleanCaption(dl.title, brandName), 12_000, 'caption').catch(() => dl.title);
               job.title = cleanTitle;
               job.caption = this.buildCaption(cleanTitle, job.partIndex, job.totalParts, job.platform, brandName);
 
-              // Run editing pipeline ONLY if user chose 'edited' mode!
+              // Run editing pipeline ONLY if user chose 'edited' mode (hard 90s cap so Render Free never hangs!)
               if (job.lazyEditOptions?.mode === 'edited') {
-                const edited = await processFullVideoInChapters({
-                  sourceVideoPath: dl.filePath,
-                  orientation: 'vertical',
-                  targetPlatform: 'tiktok',
-                  chapterSeconds: 0,
-                  maxSourceSeconds: 0,
-                  ttsEngine: 'auto',
-                  ttsVoice: job.lazyEditOptions.ttsVoice || 'random',
-                  enableDubbing: job.lazyEditOptions.enableDubbing === true,
-                  dubLanguage: job.lazyEditOptions.dubLanguage || 'vi',
-                  addVietsub: job.lazyEditOptions.addVietsub !== false,
-                  blurBackground: true,
-                  usePodcastBackground: job.lazyEditOptions.workMode === 'podcast',
-                });
+                const edited = await withTimeout(
+                  processFullVideoInChapters({
+                    sourceVideoPath: dl.filePath,
+                    orientation: 'vertical',
+                    targetPlatform: 'tiktok',
+                    chapterSeconds: 0,
+                    maxSourceSeconds: 0,
+                    ttsEngine: 'auto',
+                    ttsVoice: job.lazyEditOptions.ttsVoice || 'random',
+                    enableDubbing: job.lazyEditOptions.enableDubbing === true,
+                    dubLanguage: job.lazyEditOptions.dubLanguage || 'vi',
+                    addVietsub: job.lazyEditOptions.addVietsub !== false,
+                    blurBackground: true,
+                    usePodcastBackground: job.lazyEditOptions.workMode === 'podcast',
+                  }),
+                  90_000,
+                  'edit'
+                );
                 if (edited.parts.length > 0 && edited.parts[0].filePath) {
                   finalPath = edited.parts[0].filePath;
                 }
@@ -851,7 +869,8 @@ class SocialPublishScheduler {
               this.writeAll(list);
             }
           } catch (dlErr: any) {
-            console.warn(`[SocialPublishScheduler] Lazy-download failed for ${job.id}: ${dlErr?.message}`);
+            console.warn(`[SocialPublishScheduler] Lazy-download/edit failed for ${job.id}: ${dlErr?.message}`);
+            job.error = String(dlErr?.message || 'Lỗi tải/chỉnh sửa video');
           }
         }
 
@@ -936,6 +955,7 @@ class SocialPublishScheduler {
       }
     } finally {
       this.running = false;
+      this.runningSince = 0;
     }
   }
 
