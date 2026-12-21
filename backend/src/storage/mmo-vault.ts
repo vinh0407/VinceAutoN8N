@@ -254,6 +254,20 @@ class MMOVaultStore {
     return { affiliateUrl: rawUrl.trim(), subId: '' };
   }
 
+  async removeRowFromGoogleSheet(category: SheetCategory, rowId: string): Promise<{ removed: boolean }> {
+    const cur = this.read();
+    const webhookUrl = String(
+      cur.appsScriptWebhookUrl || globalWorkflowStore.getCredentials()?.APPS_SCRIPT_WEBHOOK_URL || process.env.APPS_SCRIPT_WEBHOOK_URL || ''
+    ).trim();
+    if (!webhookUrl || !rowId) return { removed: false };
+    try {
+      await axios.post(webhookUrl, { action: 'delete', category, id: rowId }, { timeout: 10000 });
+      return { removed: true };
+    } catch {
+      return { removed: false };
+    }
+  }
+
   async syncRowToGoogleSheet(category: SheetCategory, row: (string | number)[]): Promise<{ synced: boolean; sheetUrl?: string }> {
     const cur = this.read();
 

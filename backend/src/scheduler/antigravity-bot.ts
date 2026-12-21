@@ -1314,70 +1314,53 @@ class AntigravityBotEngine {
         return;
       }
 
-      // MULTI-LINK BATCH MODE: 2+ video URLs sent at once
-      if (allUrls.length >= 2) {
-        if (isCatnAiBot) {
-          await reply(
-            `🚀 Đã nhận **${allUrls.length} link video** cùng lúc!\n` +
-              `• Chế độ mặc định: **ĐĂNG NGAY — cách nhau 1 tiếng / 1 bài** lên **Fanpage Loài mèo gắn link**\n` +
-              `• Giữ nguyên video & âm thanh gốc, tự làm sạch caption + 1 bình luận mã QR + 5×5 link Aff.\n` +
-              `⏳ Đang tải & xếp lịch lần lượt...`
-          );
-          const batchResults: string[] = [];
-          for (let i = 0; i < allUrls.length; i++) {
-            const vUrl = allUrls[i];
-            const delayMs = i * 60 * 60 * 1000;
-            const timeText = i === 0 ? 'NGAY BÂY GIỜ' : `sau +${i} tiếng`;
-            try {
-              const dl = await downloadVideoNoWatermark(vUrl);
-              const cleanTitle = await translateAndCleanCaption(dl.title, 'Loài mèo gắn link');
-              const hasCatTikTok = Boolean(
-                globalWorkflowStore.getCredentials()?.TIKTOK_CATNAI_ACCESS_TOKEN || process.env.TIKTOK_CATNAI_ACCESS_TOKEN
-              );
-              const catPlatforms: PublishPlatform[] = hasCatTikTok ? ['facebook_full', 'tiktok_full'] : ['facebook_full'];
-              globalSocialPublisher.schedulePartsEvery2Hours({
-                chatId: chatKey,
-                botToken,
-                title: cleanTitle,
-                parts: [{ partIndex: 0, totalParts: 1, filePath: dl.filePath }],
-                platforms: catPlatforms,
-                intervalHours: 1,
-                startDelayMs: delayMs,
-                fullVideoPath: dl.filePath,
-                sourceUrl: vUrl,
-                targetFacebookPageId: '1282948524895927',
-                targetFacebookPageName: 'Loài mèo gắn link',
-                targetTikTokKey: 'catnai',
-              });
-              cleanupOldPipelineMedia(45);
-              batchResults.push(`✅ #${i + 1} (${timeText}): **${cleanTitle.slice(0, 60)}**`);
-            } catch (err: any) {
-              batchResults.push(`❌ #${i + 1}: Lỗi tải ${vUrl.slice(0, 45)} (${err?.message || 'error'})`);
-            }
-          }
-          await reply(
-            `📋 **HOÀN TẤT XẾP LỊCH ${allUrls.length} VIDEO (CÁCH NHAU 1 TIẾNG/BÀI):**\n` +
-              batchResults.join('\n')
-          );
-          return;
-        }
-
-        // @ChinaVideo_bot: save batch & show interactive Batch Settings Board (choose Original vs Edited for ALL N videos!)
-        const batchState: IBatchVideoState = {
+      // LAZY FIFO QUEUE (0đ, tiết kiệm chi phí):
+      // Không tải trước khi gửi link! Ghi thẳng link vào hàng đợi + Google Sheet (link mới nằm sau),
+      // chỉ tải từng video đúng lúc đến giờ đăng, đăng xong tự xóa file tạm + xóa dòng chờ trên Sheet.
+      if (isCatnAiBot) {
+        const hasCatTikTok = Boolean(
+          globalWorkflowStore.getCredentials()?.TIKTOK_CATNAI_ACCESS_TOKEN || process.env.TIKTOK_CATNAI_ACCESS_TOKEN
+        );
+        const catPlatforms: PublishPlatform[] = hasCatTikTok ? ['facebook_full', 'tiktok_full'] : ['facebook_full'];
+        const q = globalSocialPublisher.enqueueLazyVideoLinks({
+          chatId: chatKey,
+          botToken,
           urls: allUrls,
+          platforms: catPlatforms,
           intervalHours: 1,
-          workMode: 'video',
-          addVietsub: true,
-          enableDubbing: true,
-          ttsVoice: 'random',
-          dubLanguage: 'vi',
-          publishTargets: { facebook: true, tiktok: true, youtube: true },
-          updatedAt: Date.now(),
-        };
-        this.batchVideoByChat.set(chatKey, batchState);
-        await showBatchVideoBoard(batchState);
+          lazyEditOptions: { mode: 'original' },
+          targetFacebookPageId: '1282948524895927',
+          targetFacebookPageName: 'Loài mèo gắn link',
+          targetTikTokKey: 'catnai',
+        });
+        const firstTime = q.jobs[0]?.scheduledAt
+          ? new Date(q.jobs[0].scheduledAt).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })
+          : 'ngay bây giờ';
+        await reply(
+          `📥 **ĐÃ THÊM ${allUrls.length} LINK VÀO HÀNG ĐỢI GOOGLE SHEET (Loài mèo gắn link)**\n` +
+            `• Cơ chế tiết kiệm: **KHÔNG tải trước** — đến giờ mới tải đúng video đó, đăng xong tự xóa khỏi Sheet & dọn file tạm!\n` +
+            `• Link mới tự xếp **sau** các link cũ (cách nhau **1 tiếng / 1 bài**)\n` +
+            `• Kênh đăng: ✅ Facebook **Loài mèo gắn link**${hasCatTikTok ? ' + ✅ TikTok Con mèo' : ''}\n` +
+            `• Bài tiếp theo bắt đầu lúc: **${firstTime}**`
+        );
         return;
       }
+
+      // @ChinaVideo_bot: save link(s) immediately & show interactive Settings Board WITHOUT downloading first!
+      const batchState: IBatchVideoState = {
+        urls: allUrls,
+        intervalHours: 1,
+        workMode: 'video',
+        addVietsub: true,
+        enableDubbing: true,
+        ttsVoice: 'random',
+        dubLanguage: 'vi',
+        publishTargets: { facebook: true, tiktok: true, youtube: true },
+        updatedAt: Date.now(),
+      };
+      this.batchVideoByChat.set(chatKey, batchState);
+      await showBatchVideoBoard(batchState);
+      return;
 
       const videoUrl = allUrls[0];
       await reply(`⏳ Đang tải video **KHÔNG LOGO** từ:\n${videoUrl}\n(Chờ vài giây nhé!)`);
@@ -2320,60 +2303,32 @@ class AntigravityBotEngine {
           if (t.youtube) targetPlatforms.push('youtube_full');
           if (t.tiktok) targetPlatforms.push('tiktok_full');
           const targetShort = formatPublishTargetsShort(t);
-          await answerCb(isOrig ? `Đang đăng GỐC ${b.urls.length} video!` : `Đang chỉnh & đăng ${b.urls.length} video!`);
-          await reply(
-            `🚀 **BẮT ĐẦU XỬ LÝ ${b.urls.length} VIDEO — ${isOrig ? 'BẢN GỐC' : `ĐÃ CHỈNH (${b.workMode === 'podcast' ? 'PODCAST' : 'VIDEO'})`}**\n` +
-              `• Kênh đăng: **${targetShort}** | Cách nhau: **${b.intervalHours} tiếng / 1 bài** (bài 1 đăng ngay)\n` +
-              `⏳ Hệ thống sẽ lần lượt xử lý & xếp lịch đủ **${b.urls.length}/${b.urls.length} video**...`
-          );
-          const batchResults: string[] = [];
-          for (let i = 0; i < b.urls.length; i++) {
-            const vUrl = b.urls[i];
-            const delayMs = i * b.intervalHours * 60 * 60 * 1000;
-            const timeText = i === 0 ? 'NGAY BÂY GIỜ' : `sau +${i * b.intervalHours}h`;
-            try {
-              const dl = await downloadVideoNoWatermark(vUrl);
-              const cleanTitle = await translateAndCleanCaption(dl.title, 'Loài mèo gắn link');
-              let finalPath = dl.filePath;
-              if (!isOrig) {
-                const edited = await processFullVideoInChapters({
-                  sourceVideoPath: dl.filePath,
-                  orientation: 'vertical',
-                  targetPlatform: 'tiktok',
-                  chapterSeconds: 0,
-                  maxSourceSeconds: 0,
-                  ttsEngine: 'auto',
-                  ttsVoice: b.ttsVoice || 'random',
-                  enableDubbing: b.enableDubbing,
-                  dubLanguage: b.dubLanguage || 'vi',
+          await answerCb(isOrig ? `Đã xếp hàng GỐC ${b.urls.length} link!` : `Đã xếp hàng ĐÃ CHỈNH ${b.urls.length} link!`);
+          const q = globalSocialPublisher.enqueueLazyVideoLinks({
+            chatId: chatKey,
+            botToken,
+            urls: b.urls,
+            platforms: targetPlatforms,
+            intervalHours: b.intervalHours,
+            lazyEditOptions: isOrig
+              ? { mode: 'original' }
+              : {
+                  mode: 'edited',
+                  workMode: b.workMode,
                   addVietsub: b.addVietsub,
-                  blurBackground: true,
-                  usePodcastBackground: b.workMode === 'podcast',
-                });
-                if (edited.parts.length > 0 && edited.parts[0].filePath) {
-                  finalPath = edited.parts[0].filePath;
-                }
-              }
-              globalSocialPublisher.schedulePartsEvery2Hours({
-                chatId: chatKey,
-                botToken,
-                title: cleanTitle,
-                parts: [{ partIndex: 0, totalParts: 1, filePath: finalPath }],
-                platforms: targetPlatforms,
-                intervalHours: b.intervalHours,
-                startDelayMs: delayMs,
-                fullVideoPath: finalPath,
-                sourceUrl: vUrl,
-              });
-              cleanupOldPipelineMedia(45);
-              batchResults.push(`✅ #${i + 1} (${timeText}): **${cleanTitle.slice(0, 60)}**`);
-            } catch (err: any) {
-              batchResults.push(`❌ #${i + 1}: Lỗi ${vUrl.slice(0, 45)} (${err?.message || 'error'})`);
-            }
-          }
+                  enableDubbing: b.enableDubbing,
+                  ttsVoice: b.ttsVoice || 'random',
+                  dubLanguage: b.dubLanguage || 'vi',
+                },
+          });
+          const firstTime = q.jobs[0]?.scheduledAt
+            ? new Date(q.jobs[0].scheduledAt).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })
+            : 'ngay bây giờ';
           await reply(
-            `📋 **HOÀN TẤT ${b.urls.length} VIDEO (${isOrig ? 'GỐC' : 'ĐÃ CHỈNH'} • CÁCH ${b.intervalHours}H/BÀI):**\n` +
-              batchResults.join('\n')
+            `📥 **ĐÃ XẾP ${b.urls.length} LINK VÀO HÀNG ĐỢI GOOGLE SHEET (${isOrig ? 'GỐC' : 'ĐÃ CHỈNH'})**\n` +
+              `• Kênh đăng: **${targetShort}** | Cách nhau: **${b.intervalHours} tiếng / 1 bài**\n` +
+              `• Cơ chế tiết kiệm: **KHÔNG tải trước** — link mới tự nằm sau link cũ, đến giờ mới tải 1 video, đăng xong tự xóa khỏi Sheet & dọn file tạm!\n` +
+              `• Bài đầu tiên trong lượt này đăng lúc: **${firstTime}**`
           );
           return true;
         }

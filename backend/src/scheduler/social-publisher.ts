@@ -8,7 +8,12 @@ import { globalMMOVault } from '../storage/mmo-vault.js';
 import { globalAccountsStore } from '../storage/accounts-store.js';
 import { globalAutoCommentStore } from '../storage/auto-comment-store.js';
 import { deleteFileFromGoogleDrive } from '../utils/gdrive-storage.js';
-import { downloadVideoNoWatermark, replaceAudioBrandSignature } from '../utils/video-pipeline.js';
+import {
+  downloadVideoNoWatermark,
+  processFullVideoInChapters,
+  replaceAudioBrandSignature,
+  translateAndCleanCaption,
+} from '../utils/video-pipeline.js';
 
 export type PublishPlatform =
   | 'tiktok'
@@ -19,6 +24,15 @@ export type PublishPlatform =
   | 'youtube_full'
   | 'facebook'
   | 'youtube';
+
+export interface ILazyEditOptions {
+  mode: 'original' | 'edited';
+  workMode?: 'video' | 'podcast';
+  addVietsub?: boolean;
+  enableDubbing?: boolean;
+  ttsVoice?: string;
+  dubLanguage?: 'vi' | 'en' | 'zh';
+}
 
 export interface IScheduledVideoPost {
   id: string;
@@ -34,6 +48,7 @@ export interface IScheduledVideoPost {
   videoPath: string;
   driveFileId?: string;
   sourceUrl?: string;
+  lazyEditOptions?: ILazyEditOptions;
   targetFacebookPageId?: string;
   targetFacebookPageName?: string;
   targetTikTokKey?: 'tieuvinh' | 'catnai';
@@ -288,6 +303,94 @@ class SocialPublishScheduler {
     // Immediately kick off FULL video + Part 1 publishing!
     void this.tick();
     return created;
+  }
+
+  /**
+   * ZERO-COST LAZY FIFO QUEUE:
+   * - Does NOT download videos up front!
+   * - Appends new link(s) to the END of the bot's queue (spaced intervalHours apart).
+   * - Mirrors every queued link into Google Sheet (03_Video_TikTok_Reels_KOC).
+   * - Only downloads & processes ONE video right when its scheduled time arrives,
+   *   then deletes local temp MP4 + removes the link row from Google Sheet!
+   */
+  enqueueLazyVideoLinks(options: {
+    chatId: string;
+    botToken: string;
+    urls: string[];
+    platforms: PublishPlatform[];
+    intervalHours?: number;
+    lazyEditOptions?: ILazyEditOptions;
+    targetFacebookPageId?: string;
+    targetFacebookPageName?: string;
+    targetTikTokKey?: 'tieuvinh' | 'catnai';
+  }): { jobs: IScheduledVideoPost[]; count: number } {
+    const list = this.readAll();
+    const intervalMs = Math.max(0.5, options.intervalHours || 1) * 60 * 60 * 1000;
+    const isCatnAi = options.targetTikTokKey === 'catnai' || /loài mèo/i.test(options.targetFacebookPageName || '');
+
+    // Find the latest scheduled time for THIS bot so new links ALWAYS go AFTER existing queued links!
+    const existingForBot = list.filter(
+      (j) =>
+        j.status === 'scheduled' &&
+        (isCatnAi
+          ? j.targetTikTokKey === 'catnai' || /loài mèo/i.test(j.targetFacebookPageName || '')
+          : !(j.targetTikTokKey === 'catnai' || /loài mèo/i.test(j.targetFacebookPageName || '')))
+    );
+    let maxScheduledMs = Date.now();
+    for (const j of existingForBot) {
+      const t = new Date(j.scheduledAt).getTime();
+      if (t > maxScheduledMs) maxScheduledMs = t;
+    }
+    const startMs = existingForBot.length > 0 ? maxScheduledMs + intervalMs : Date.now();
+    const created: IScheduledVideoPost[] = [];
+    const affComment = this.buildFiveAffLinksComment();
+
+    options.urls.forEach((rawUrl, i) => {
+      const vUrl = rawUrl.trim();
+      const scheduledIso = new Date(startMs + i * intervalMs).toISOString();
+      const groupId = `q_${uuidv4().slice(0, 8)}`;
+      for (const plat of options.platforms) {
+        const job: IScheduledVideoPost = {
+          id: `${groupId}_${plat}`,
+          chatId: options.chatId,
+          botToken: options.botToken,
+          platform: plat,
+          partIndex: 0,
+          totalParts: 1,
+          title: '',
+          caption: '',
+          commentText: affComment.text,
+          affLinks: affComment.urls,
+          videoPath: '',
+          sourceUrl: vUrl,
+          lazyEditOptions: options.lazyEditOptions || { mode: 'original' },
+          targetFacebookPageId: options.targetFacebookPageId,
+          targetFacebookPageName: options.targetFacebookPageName,
+          targetTikTokKey: options.targetTikTokKey,
+          scheduledAt: scheduledIso,
+          status: 'scheduled',
+          createdAt: new Date().toISOString(),
+        };
+        list.push(job);
+        created.push(job);
+        // Mirror queued link into Google Sheet (appended to the end)
+        void globalMMOVault
+          .syncRowToGoogleSheet('videoKoc', [
+            job.id,
+            scheduledIso,
+            `${isCatnAi ? 'Loài mèo' : 'Tiểu Vinh'} • ${plat}`,
+            vUrl,
+            (affComment.urls || []).join(' | '),
+            `(${options.lazyEditOptions?.mode === 'edited' ? 'ĐÃ CHỈNH' : 'GỐC'})`,
+            '⏳ Chờ đến giờ mới tải',
+          ])
+          .catch(() => undefined);
+      }
+    });
+
+    this.writeAll(list);
+    void this.tick();
+    return { jobs: created, count: options.urls.length };
   }
 
   private async publishToFacebookPage(job: IScheduledVideoPost): Promise<{ ok: boolean; postUrl?: string; error?: string }> {
@@ -698,17 +801,57 @@ class SocialPublishScheduler {
         const partLabel = job.partIndex === 0 ? '(FULL)' : `— Phần ${job.partIndex}`;
         console.log(`[SocialPublishScheduler] Executing due job ${job.id} platform=${job.platform} title="${job.title}" scheduledAt=${job.scheduledAt}`);
 
-        // Self-heal if Render restarted and wiped ephemeral local MP4
+        // LAZY DOWNLOAD: if videoPath is empty OR local file missing, download RIGHT NOW when it's due!
+        const isCatnAiJob =
+          job.targetTikTokKey === 'catnai' || /loài mèo/i.test(job.targetFacebookPageName || '');
+        const brandName = isCatnAiJob ? 'Loài mèo gắn link' : 'Tiểu Vinh review';
+        let downloadedTempPath = '';
         if ((!job.videoPath || !fs.existsSync(job.videoPath)) && job.sourceUrl) {
           try {
-            console.log(`[SocialPublishScheduler] Local file missing for ${job.id}, re-downloading from sourceUrl...`);
-            const redl = await downloadVideoNoWatermark(job.sourceUrl);
-            if (redl?.filePath && fs.existsSync(redl.filePath)) {
-              job.videoPath = redl.filePath;
+            console.log(`[SocialPublishScheduler] Lazy-downloading ${job.id} from sourceUrl...`);
+            const dl = await downloadVideoNoWatermark(job.sourceUrl);
+            if (dl?.filePath && fs.existsSync(dl.filePath)) {
+              let finalPath = dl.filePath;
+              const cleanTitle = await translateAndCleanCaption(dl.title, brandName);
+              job.title = cleanTitle;
+              job.caption = this.buildCaption(cleanTitle, job.partIndex, job.totalParts, job.platform, brandName);
+
+              // Run editing pipeline ONLY if user chose 'edited' mode!
+              if (job.lazyEditOptions?.mode === 'edited') {
+                const edited = await processFullVideoInChapters({
+                  sourceVideoPath: dl.filePath,
+                  orientation: 'vertical',
+                  targetPlatform: 'tiktok',
+                  chapterSeconds: 0,
+                  maxSourceSeconds: 0,
+                  ttsEngine: 'auto',
+                  ttsVoice: job.lazyEditOptions.ttsVoice || 'random',
+                  enableDubbing: job.lazyEditOptions.enableDubbing === true,
+                  dubLanguage: job.lazyEditOptions.dubLanguage || 'vi',
+                  addVietsub: job.lazyEditOptions.addVietsub !== false,
+                  blurBackground: true,
+                  usePodcastBackground: job.lazyEditOptions.workMode === 'podcast',
+                });
+                if (edited.parts.length > 0 && edited.parts[0].filePath) {
+                  finalPath = edited.parts[0].filePath;
+                }
+              }
+
+              job.videoPath = finalPath;
+              downloadedTempPath = finalPath;
+              this.writeAll(list);
+              // Share downloaded file with sibling platform jobs for the same sourceUrl due right now
+              for (const sib of list) {
+                if (sib.id !== job.id && sib.status === 'scheduled' && sib.sourceUrl === job.sourceUrl && !sib.videoPath) {
+                  sib.videoPath = finalPath;
+                  sib.title = cleanTitle;
+                  sib.caption = this.buildCaption(cleanTitle, sib.partIndex, sib.totalParts, sib.platform, brandName);
+                }
+              }
               this.writeAll(list);
             }
           } catch (dlErr: any) {
-            console.warn(`[SocialPublishScheduler] Re-download failed for ${job.id}: ${dlErr?.message}`);
+            console.warn(`[SocialPublishScheduler] Lazy-download failed for ${job.id}: ${dlErr?.message}`);
           }
         }
 
@@ -735,18 +878,22 @@ class SocialPublishScheduler {
             'Đã đăng & Đã xóa Drive',
           ]);
           job.loggedToSheet = sheetSync.synced;
+          // Remove pending queue row from Google Sheet (saves clutter/cost once published!)
+          void globalMMOVault.removeRowFromGoogleSheet('videoKoc', job.id).catch(() => undefined);
           const stillPendingSameDrive = job.driveFileId
             ? list.some((other) => other.id !== job.id && other.driveFileId === job.driveFileId && other.status === 'scheduled')
             : false;
           if (job.driveFileId && !stillPendingSameDrive) {
             job.deletedFromDrive = await deleteFileFromGoogleDrive(job.driveFileId);
           }
-          // Clean local scheduled copy only when no other scheduled job still needs it
+          // Clean local temporary/scheduled copy only when no other scheduled job still needs it
           const stillPendingSameLocal = list.some(
             (other) => other.id !== job.id && other.videoPath === job.videoPath && other.status === 'scheduled'
           );
-          if (!stillPendingSameLocal && job.videoPath.includes(`${path.sep}scheduled${path.sep}`) && fs.existsSync(job.videoPath)) {
-            try { fs.unlinkSync(job.videoPath); } catch { /* ignore */ }
+          if (!stillPendingSameLocal && job.videoPath && fs.existsSync(job.videoPath)) {
+            if (job.videoPath.includes(`${path.sep}scheduled${path.sep}`) || job.videoPath === downloadedTempPath) {
+              try { fs.unlinkSync(job.videoPath); } catch { /* ignore */ }
+            }
           }
           this.writeAll(list);
           await axios
