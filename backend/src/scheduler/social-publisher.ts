@@ -148,14 +148,17 @@ class SocialPublishScheduler {
     const partTag = isFull ? ' (FULL)' : ` — Phần ${partIndex}`;
     const cleanTitle = replaceAudioBrandSignature(title).slice(0, 120);
     if (brandName && /loài mèo gắn link/i.test(brandName)) {
+      if (platform === 'tiktok' || platform === 'tiktok_full') {
+        return `${cleanTitle}\n\n#xuhuong #videoAI #loaimeoganlink`;
+      }
       return (
         `${cleanTitle}\n\n` +
         `👇 Link sản phẩm ưu đãi ở phần bình luận bên dưới!\n` +
-        `#loaimeoganlink #xuhuong #viral #review`
+        `#xuhuong #videoAI #loaimeoganlink #viral #review`
       );
     }
     if (platform === 'tiktok' || platform === 'tiktok_full') {
-      return `${cleanTitle}${partTag} | Tiểu Vinh review\n\n#xuhuong #ai #tieuvinhreview #vinhvinhaudio #viral`;
+      return `${cleanTitle}${partTag} | Tiểu Vinh review\n\n#xuhuong #videoAI #ai #tieuvinhreview #vinhvinhaudio #viral`;
     }
     if (platform === 'youtube_shorts' || platform === 'facebook_reels') {
       return (
