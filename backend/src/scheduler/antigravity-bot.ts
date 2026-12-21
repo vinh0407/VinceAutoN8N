@@ -952,6 +952,7 @@ class AntigravityBotEngine {
         platforms: ['facebook_full'],
         intervalHours: 2,
         fullVideoPath: st.videoPath,
+        sourceUrl: st.sourceUrl,
         targetFacebookPageId: '1282948524895927',
         targetFacebookPageName: 'Loài mèo gắn link',
       });
@@ -1099,7 +1100,8 @@ class AntigravityBotEngine {
         `\n\n👉 Chạm nút kênh để bật/tắt (1, 2 hoặc 3 kênh), rồi bấm nút lớn **🚀 ĐĂNG NGAY** bên trên để chạy & đăng luôn:`;
 
       const rows: Array<Array<{ text: string; callback_data: string }>> = [
-        [{ text: `🚀 ĐĂNG NGAY (${isPodcast ? 'PODCAST' : 'VIDEO'} • ${targetShort})`, callback_data: 'ag:vp_publish_now:current' }],
+        [{ text: `🚀 ĐĂNG NGAY — ĐÃ CHỈNH (${isPodcast ? 'PODCAST' : 'VIDEO'} • ${targetShort})`, callback_data: 'ag:vp_publish_now:edited' }],
+        [{ text: `⚡ ĐĂNG NGAY — GỐC (${targetShort})`, callback_data: 'ag:vp_publish_now:original' }],
         [
           { text: `${t.facebook ? '✅' : '⬜'} Facebook`, callback_data: 'ag:vp_pub_plat:fb:board' },
           { text: `${t.tiktok ? '✅' : '⬜'} TikTok`, callback_data: 'ag:vp_pub_plat:tt:board' },
@@ -1275,6 +1277,7 @@ class AntigravityBotEngine {
               intervalHours: 1,
               startDelayMs: delayMs,
               fullVideoPath: dl.filePath,
+              sourceUrl: vUrl,
               ...(isCatnAiBot
                 ? { targetFacebookPageId: '1282948524895927', targetFacebookPageName: 'Loài mèo gắn link' }
                 : {}),
@@ -2227,51 +2230,56 @@ class AntigravityBotEngine {
             await showVideoPipelineBoard(st);
             return true;
           }
+          const isOriginal = val === 'original' || val === 'quick_full';
           const isQuickFull = val === 'quick_full';
-          if (isQuickFull) {
-            st.splitSeconds = 0;
-            st.workMode = 'video';
-            st.enableDubbing = false;
-            st.addVietsub = false;
-          }
-          const isPodcastMode = st.workMode === 'podcast';
-          const isFull = st.splitSeconds === 0;
-          const chapterSec = isFull ? 0 : Math.max(45, st.splitSeconds);
+          const useDubbing = isOriginal ? false : st.enableDubbing === true;
+          const useVietsub = isOriginal ? false : st.addVietsub;
+          const usePodcast = isOriginal ? false : st.workMode === 'podcast';
+          const effectiveSplit = isQuickFull ? 0 : st.splitSeconds;
+          const isPodcastMode = usePodcast;
+          const isFull = effectiveSplit === 0;
+          const chapterSec = isFull ? 0 : Math.max(45, effectiveSplit);
           const cleanTitle = await translateAndCleanCaption(st.title);
           st.title = cleanTitle;
           const targetShort = formatPublishTargetsShort(t);
-          await answerCb(`Đang xử lý & ĐĂNG NGAY (${targetShort})!`);
+          await answerCb(isOriginal ? `Đăng NGAY GỐC (${targetShort})!` : `Đăng NGAY ĐÃ CHỈNH (${targetShort})!`);
           await reply(
-            `🚀 **ĐANG XỬ LÝ & ĐĂNG NGAY (${isPodcastMode ? 'PODCAST' : 'VIDEO'})**\n` +
+            `🚀 **ĐANG XỬ LÝ & ĐĂNG NGAY — ${isOriginal ? 'BẢN GỐC' : `ĐÃ CHỈNH (${isPodcastMode ? 'PODCAST' : 'VIDEO'})`}**\n` +
               `• Caption đã dịch & xóa credit cũ: **${cleanTitle}**\n` +
               `• Kênh đăng đã chọn: **${targetShort}**\n` +
               `• Quy tắc đăng: **${isFull ? `ĐĂNG FULL không duyệt (${targetShort})` : [t.tiktok ? 'TikTok tách phút' : '', t.facebook ? 'Facebook FULL' : '', t.youtube ? 'YouTube FULL' : ''].filter(Boolean).join(' • ')}**\n` +
-              `• Tùy chọn: Vietsub **${st.addVietsub ? 'CÓ' : 'KHÔNG'}** • Lồng tiếng **${st.enableDubbing ? 'CÓ' : 'KHÔNG (Âm gốc)'}**\n\n` +
+              `• Tùy chọn: Vietsub **${useVietsub ? 'CÓ' : 'KHÔNG'}** • Lồng tiếng **${useDubbing ? 'CÓ' : 'KHÔNG (Âm gốc)'}**\n\n` +
               `⏳ Đang xử lý & đẩy lên các nền tảng...`
           );
           try {
-            const batch = await processFullVideoInChapters({
-              sourceVideoPath: st.videoPath,
-              orientation: 'vertical',
-              targetPlatform: 'tiktok',
-              chapterSeconds: chapterSec,
-              maxSourceSeconds: 0,
-              ttsEngine: st.ttsEngine,
-              ttsVoice: st.ttsVoice || 'random',
-              enableDubbing: st.enableDubbing === true,
-              dubLanguage: st.dubLanguage || 'vi',
-              addVietsub: st.addVietsub,
-              blurBackground: st.blurBackground,
-              usePodcastBackground: isPodcastMode,
-            });
-            const parts = batch.parts.map((p) => ({
-              partIndex: p.partIndex,
-              totalParts: p.totalParts,
-              filePath: p.filePath,
-              fileName: p.fileName,
-              driveFileId: undefined as string | undefined,
-              driveFileUrl: undefined as string | undefined,
-            }));
+            let parts: Array<{ partIndex: number; totalParts: number; filePath: string; fileName?: string; driveFileId?: string; driveFileUrl?: string }> = [];
+            if (isOriginal && isFull) {
+              // Fast path: publish 100% original downloaded file straight away (zero re-encode!)
+              parts = [{ partIndex: 0, totalParts: 1, filePath: st.videoPath, fileName: path.basename(st.videoPath) }];
+            } else {
+              const batch = await processFullVideoInChapters({
+                sourceVideoPath: st.videoPath,
+                orientation: 'vertical',
+                targetPlatform: 'tiktok',
+                chapterSeconds: chapterSec,
+                maxSourceSeconds: 0,
+                ttsEngine: st.ttsEngine,
+                ttsVoice: st.ttsVoice || 'random',
+                enableDubbing: useDubbing,
+                dubLanguage: st.dubLanguage || 'vi',
+                addVietsub: useVietsub,
+                blurBackground: st.blurBackground,
+                usePodcastBackground: isPodcastMode,
+              });
+              parts = batch.parts.map((p) => ({
+                partIndex: p.partIndex,
+                totalParts: p.totalParts,
+                filePath: p.filePath,
+                fileName: p.fileName,
+                driveFileId: undefined as string | undefined,
+                driveFileUrl: undefined as string | undefined,
+              }));
+            }
             if (parts.length === 0) {
               await reply('⚠️ Không xử lý được video từ nguồn này.');
               return true;
@@ -2292,6 +2300,7 @@ class AntigravityBotEngine {
               platforms: targetPlatforms,
               intervalHours: 2,
               fullVideoPath: st.fullVideoPath,
+              sourceUrl: st.sourceUrl,
             });
             cleanupOldPipelineMedia(45);
             const summaryLines: string[] = [];

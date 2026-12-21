@@ -60,6 +60,24 @@ export function createServer() {
     res.status(200).send('pong');
   });
 
+  // Read-only status of scheduled social posts (no secrets/tokens exposed)
+  app.get('/api/debug/scheduled-posts', async (req, res) => {
+    const { globalSocialPublisher } = await import('../scheduler/social-publisher.js');
+    const posts = globalSocialPublisher.readAll().slice(-30).map((p) => ({
+      id: p.id,
+      platform: p.platform,
+      partIndex: p.partIndex,
+      title: p.title,
+      status: p.status,
+      scheduledAt: p.scheduledAt,
+      fileExists: Boolean(p.videoPath && fs.existsSync(p.videoPath)),
+      hasSourceUrl: Boolean(p.sourceUrl),
+      postUrl: p.postUrl || null,
+      error: p.error || null,
+    }));
+    res.json({ count: posts.length, serverTime: new Date().toISOString(), posts });
+  });
+
   // TikTok for Developers domain verification + required legal pages
   app.get('/tiktokDUxKFObFTw2pKF4gxE1cFiXGZepeYP7X.txt', (req, res) => {
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');

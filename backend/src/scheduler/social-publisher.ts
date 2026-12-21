@@ -8,7 +8,7 @@ import { globalMMOVault } from '../storage/mmo-vault.js';
 import { globalAccountsStore } from '../storage/accounts-store.js';
 import { globalAutoCommentStore } from '../storage/auto-comment-store.js';
 import { deleteFileFromGoogleDrive } from '../utils/gdrive-storage.js';
-import { replaceAudioBrandSignature } from '../utils/video-pipeline.js';
+import { downloadVideoNoWatermark, replaceAudioBrandSignature } from '../utils/video-pipeline.js';
 
 export type PublishPlatform =
   | 'tiktok'
@@ -33,6 +33,7 @@ export interface IScheduledVideoPost {
   affLinks?: string[];
   videoPath: string;
   driveFileId?: string;
+  sourceUrl?: string;
   targetFacebookPageId?: string;
   targetFacebookPageName?: string;
   scheduledAt: string; // ISO string (Part 1 = immediate, then 2 hours apart!)
@@ -183,6 +184,7 @@ class SocialPublishScheduler {
     intervalHours?: number;
     fullVideoPath?: string;
     fullDriveFileId?: string;
+    sourceUrl?: string;
     targetFacebookPageId?: string;
     targetFacebookPageName?: string;
     startDelayMs?: number;
@@ -233,6 +235,7 @@ class SocialPublishScheduler {
           affLinks: affComment.urls,
           videoPath: effectiveFullPath,
           driveFileId: options.fullDriveFileId,
+          sourceUrl: options.sourceUrl,
           targetFacebookPageId: options.targetFacebookPageId,
           targetFacebookPageName: options.targetFacebookPageName,
           scheduledAt: new Date(baseTime).toISOString(),
@@ -263,6 +266,7 @@ class SocialPublishScheduler {
           affLinks: affComment.urls,
           videoPath: protectedPartPath,
           driveFileId: part.driveFileId,
+          sourceUrl: options.sourceUrl,
           scheduledAt: scheduledIso,
           status: 'scheduled',
           createdAt: new Date().toISOString(),
@@ -624,6 +628,22 @@ class SocialPublishScheduler {
         const isFbPlatform = job.platform === 'facebook' || job.platform === 'facebook_full' || job.platform === 'facebook_reels';
         const isYtPlatform = job.platform === 'youtube' || job.platform === 'youtube_full' || job.platform === 'youtube_shorts';
         const partLabel = job.partIndex === 0 ? '(FULL)' : `— Phần ${job.partIndex}`;
+        console.log(`[SocialPublishScheduler] Executing due job ${job.id} platform=${job.platform} title="${job.title}" scheduledAt=${job.scheduledAt}`);
+
+        // Self-heal if Render restarted and wiped ephemeral local MP4
+        if ((!job.videoPath || !fs.existsSync(job.videoPath)) && job.sourceUrl) {
+          try {
+            console.log(`[SocialPublishScheduler] Local file missing for ${job.id}, re-downloading from sourceUrl...`);
+            const redl = await downloadVideoNoWatermark(job.sourceUrl);
+            if (redl?.filePath && fs.existsSync(redl.filePath)) {
+              job.videoPath = redl.filePath;
+              this.writeAll(list);
+            }
+          } catch (dlErr: any) {
+            console.warn(`[SocialPublishScheduler] Re-download failed for ${job.id}: ${dlErr?.message}`);
+          }
+        }
+
         let pubRes: { ok: boolean; postUrl?: string; error?: string; notConfigured?: boolean };
         if (isFbPlatform) {
           pubRes = await this.publishToFacebookPage(job);
