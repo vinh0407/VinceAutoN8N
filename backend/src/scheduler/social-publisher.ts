@@ -551,33 +551,86 @@ class SocialPublishScheduler {
       const maxSingleChunk = 64 * 1024 * 1024;
       const chunkSize = size <= maxSingleChunk ? size : 10 * 1024 * 1024;
       const totalChunkCount = Math.ceil(size / chunkSize);
+      const safeTitle = String(job.caption || job.title || '').replace(/\s+/g, ' ').trim().slice(0, 2100);
+      const headers = {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json; charset=UTF-8',
+      };
+      const sourceInfo = {
+        source: 'FILE_UPLOAD',
+        video_size: size,
+        chunk_size: chunkSize,
+        total_chunk_count: totalChunkCount,
+      };
 
-      // Step 1: Init TikTok Inbox/Draft FILE_UPLOAD (works even before Production Audit approval!)
-      const initRes = await axios.post(
-        'https://open.tiktokapis.com/v2/post/publish/inbox/video/init/',
+      // Step 1: Prefer DIRECT POST (no manual Inbox/Draft approval needed!)
+      // Try PUBLIC_TO_EVERYONE first; if unaudited Sandbox restricts it, auto-retry SELF_ONLY; fallback to Inbox/Draft.
+      let uploadUrl = '';
+      let publishId = '';
+      let modeLabel = 'Direct Post (Công khai — không cần duyệt)';
+      const attempts: Array<{ url: string; body: any; label: string }> = [
         {
-          source_info: {
-            source: 'FILE_UPLOAD',
-            video_size: size,
-            chunk_size: chunkSize,
-            total_chunk_count: totalChunkCount,
+          url: 'https://open.tiktokapis.com/v2/post/publish/video/init/',
+          body: {
+            post_info: {
+              title: safeTitle,
+              privacy_level: 'PUBLIC_TO_EVERYONE',
+              disable_duet: false,
+              disable_comment: false,
+              disable_stitch: false,
+            },
+            source_info: sourceInfo,
           },
+          label: 'Direct Post (Công khai — không cần duyệt)',
         },
         {
-          headers: {
-            Authorization: `Bearer ${token}`,
-            'Content-Type': 'application/json; charset=UTF-8',
+          url: 'https://open.tiktokapis.com/v2/post/publish/video/init/',
+          body: {
+            post_info: {
+              title: safeTitle,
+              privacy_level: 'SELF_ONLY',
+              disable_duet: false,
+              disable_comment: false,
+              disable_stitch: false,
+            },
+            source_info: sourceInfo,
           },
-          timeout: 20000,
+          label: 'Direct Post (Riêng tư — chế độ Sandbox không cần duyệt)',
+        },
+        {
+          url: 'https://open.tiktokapis.com/v2/post/publish/inbox/video/init/',
+          body: { source_info: sourceInfo },
+          label: 'Hộp thư Bản nháp TikTok (Dự phòng)',
+        },
+      ];
+
+      let lastInitErr = '';
+      for (const att of attempts) {
+        try {
+          const initRes = await axios.post(att.url, att.body, { headers, timeout: 20000 });
+          const u = String(initRes.data?.data?.upload_url || '').trim();
+          const pid = String(initRes.data?.data?.publish_id || '').trim();
+          if (u) {
+            uploadUrl = u;
+            publishId = pid;
+            modeLabel = att.label;
+            break;
+          }
+          lastInitErr = String(initRes.data?.error?.message || 'TikTok API không trả về upload_url');
+        } catch (initErr: any) {
+          if (initErr?.response?.status === 401) throw initErr;
+          lastInitErr = String(
+            initErr?.response?.data?.error?.message || initErr?.response?.data?.message || initErr?.message || 'init error'
+          );
+          console.warn(`[TikTokAPI] init failed (${att.label}): ${lastInitErr}`);
         }
-      );
-      const uploadUrl = String(initRes.data?.data?.upload_url || '').trim();
-      const publishId = String(initRes.data?.data?.publish_id || '').trim();
-      if (!uploadUrl) {
-        return { ok: false, error: initRes.data?.error?.message || 'TikTok API không trả về upload_url' };
       }
 
-      // Step 2: PUT MP4 chunks directly to TikTok Inbox/Draft
+      if (!uploadUrl) {
+        return { ok: false, error: lastInitErr || 'TikTok API không trả về upload_url' };
+      }
+
+      // Step 2: PUT MP4 chunks directly to TikTok
       for (let i = 0; i < totalChunkCount; i++) {
         const start = i * chunkSize;
         const end = Math.min(size, start + chunkSize);
@@ -596,7 +649,7 @@ class SocialPublishScheduler {
 
       return {
         ok: true,
-        postUrl: `https://www.tiktok.com/@ct.na.ma (Đã đẩy vào Hộp thư Bản nháp TikTok trên điện thoại • ID: ${publishId})`,
+        postUrl: `Đã đăng TikTok • ${modeLabel} • ID: ${publishId}`,
       };
     };
 
