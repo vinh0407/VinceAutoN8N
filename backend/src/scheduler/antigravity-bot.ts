@@ -184,12 +184,25 @@ export interface IVideoPipelineState {
   updatedAt: number;
 }
 
+export interface IBatchVideoState {
+  urls: string[];
+  intervalHours: number;
+  workMode: 'video' | 'podcast';
+  addVietsub: boolean;
+  enableDubbing: boolean;
+  ttsVoice: string;
+  dubLanguage: 'vi' | 'en' | 'zh';
+  publishTargets: { facebook: boolean; tiktok: boolean; youtube: boolean };
+  updatedAt: number;
+}
+
 class AntigravityBotEngine {
   private pendingInput = new Map<
     string,
     { type: 'editcode' | 'createfile' | 'set_title' | 'studio_image' | 'studio_video' | 'aff_link' | 'video_link' | 'vp_manual_edit' | 'qr_upload' | 'vp_custom_minutes' | 'cfg_proxy' | 'cfg_yt_api' | 'cfg_tt_api' | 'cmt_add' | 'cmt_reply_rule'; expiresAt: number }
   >();
   private videoPipelineByChat = new Map<string, IVideoPipelineState>();
+  private batchVideoByChat = new Map<string, IBatchVideoState>();
   private studioJobs: IStudioJob[] = [];
   private lastBridgeHeartbeatAt = 0;
   private bridgeEmail = GOOGLE_PRIMARY_EMAIL;
@@ -1073,6 +1086,43 @@ class AntigravityBotEngine {
       );
     };
 
+    const showBatchVideoBoard = async (b: IBatchVideoState) => {
+      const targetShort = formatPublishTargetsShort(b.publishTargets);
+      const isPodcast = b.workMode === 'podcast';
+      const langMap: Record<string, string> = { vi: '🇻🇳 Tiếng Việt', en: '🇺🇸 English', zh: '🇨🇳 Tiếng Trung' };
+      const langLabel = langMap[b.dubLanguage || 'vi'] || '🇻🇳 Tiếng Việt';
+      const n = b.urls.length;
+      const rows: Array<Array<{ text: string; callback_data: string }>> = [
+        [{ text: `🚀 ĐĂNG ĐÃ CHỈNH (${n} video • cách ${b.intervalHours}h)`, callback_data: 'ag:vb_run:edited' }],
+        [{ text: `⚡ ĐĂNG NGAY GỐC (${n} video • cách ${b.intervalHours}h)`, callback_data: 'ag:vb_run:original' }],
+        [
+          { text: `${b.publishTargets.facebook ? '✅' : '⬜'} Facebook`, callback_data: 'ag:vb_plat:fb' },
+          { text: `${b.publishTargets.tiktok ? '✅' : '⬜'} TikTok`, callback_data: 'ag:vb_plat:tt' },
+          { text: `${b.publishTargets.youtube ? '✅' : '⬜'} YouTube`, callback_data: 'ag:vb_plat:yt' },
+        ],
+        [
+          { text: `${!isPodcast ? '✅ ' : ''}🎬 Đăng Video`, callback_data: 'ag:vb_mode:video' },
+          { text: `${isPodcast ? '✅ ' : ''}🎧 Tách âm Podcast`, callback_data: 'ag:vb_mode:podcast' },
+        ],
+        [
+          { text: `🇻🇳 Vietsub: ${b.addVietsub ? 'CÓ' : 'KHÔNG'}`, callback_data: 'ag:vb_sub' },
+          { text: `🗣️ Lồng tiếng: ${b.enableDubbing ? 'CÓ (AI)' : 'KHÔNG (Gốc)'}`, callback_data: 'ag:vb_dub' },
+        ],
+        [
+          { text: `⏱️ Cách nhau: ${b.intervalHours}h/bài`, callback_data: 'ag:vb_interval' },
+          { text: `🌐 Ngôn ngữ: ${langLabel}`, callback_data: 'ag:vb_lang' },
+        ],
+      ];
+      await reply(
+        `📦 **CÀI ĐẶT ĐĂNG HÀNG LOẠT — ${n} LINK VIDEO**\n` +
+          `• Kênh đăng: **${targetShort}** | Khoảng cách: **${b.intervalHours} tiếng / 1 bài** (bài 1 đăng ngay)\n` +
+          `• Chế độ khi chọn ĐÃ CHỈNH: **${isPodcast ? '🎧 Podcast' : '🎬 Video'}** • Vietsub **${b.addVietsub ? 'CÓ' : 'KHÔNG'}** • Lồng tiếng **${b.enableDubbing ? 'CÓ (AI)' : 'KHÔNG (Gốc)'}** • Ngôn ngữ **${langLabel}**\n` +
+          `• Danh sách:\n${b.urls.slice(0, 6).map((u, i) => `  ${i + 1}. ${u.slice(0, 60)}`).join('\n')}${n > 6 ? `\n  … và ${n - 6} link khác` : ''}\n\n` +
+          `👉 Chọn **🚀 ĐĂNG ĐÃ CHỈNH** để tự chỉnh sửa toàn bộ **${n}/${n} video**, hoặc **⚡ ĐĂNG NGAY GỐC** để đăng thẳng video gốc:`,
+        rows
+      );
+    };
+
     const showVideoPipelineBoard = async (st: IVideoPipelineState, headerNote?: string) => {
       const totalSec = Math.round(st.durationSec || 0);
       const isFull = st.splitSeconds === 0;
@@ -1249,49 +1299,63 @@ class AntigravityBotEngine {
         return;
       }
 
-      // MULTI-LINK BATCH MODE: 2+ video URLs sent at once -> DEFAULT ĐĂNG NGAY, spaced 1 hour apart!
+      // MULTI-LINK BATCH MODE: 2+ video URLs sent at once
       if (allUrls.length >= 2) {
-        const targetLabel = isCatnAiBot
-          ? 'Fanpage Loài mèo gắn link'
-          : 'Tiểu Vinh review (Facebook + TikTok + YouTube)';
-        await reply(
-          `🚀 Đã nhận **${allUrls.length} link video** cùng lúc!\n` +
-            `• Chế độ mặc định: **ĐĂNG NGAY — cách nhau 1 tiếng / 1 bài** lên **${targetLabel}**\n` +
-            `• Giữ nguyên video & âm thanh gốc, tự làm sạch caption + bình luận 5 link Aff.\n` +
-            `⏳ Đang tải & xếp lịch lần lượt...`
-        );
-        const batchResults: string[] = [];
-        for (let i = 0; i < allUrls.length; i++) {
-          const vUrl = allUrls[i];
-          const delayMs = i * 60 * 60 * 1000;
-          const timeText = i === 0 ? 'NGAY BÂY GIỜ' : `sau +${i} tiếng`;
-          try {
-            const dl = await downloadVideoNoWatermark(vUrl);
-            const cleanTitle = await translateAndCleanCaption(dl.title);
-            globalSocialPublisher.schedulePartsEvery2Hours({
-              chatId: chatKey,
-              botToken,
-              title: cleanTitle,
-              parts: [{ partIndex: 0, totalParts: 1, filePath: dl.filePath }],
-              platforms: isCatnAiBot ? ['facebook_full'] : ['facebook_full', 'tiktok_full', 'youtube_full'],
-              intervalHours: 1,
-              startDelayMs: delayMs,
-              fullVideoPath: dl.filePath,
-              sourceUrl: vUrl,
-              ...(isCatnAiBot
-                ? { targetFacebookPageId: '1282948524895927', targetFacebookPageName: 'Loài mèo gắn link' }
-                : {}),
-            });
-            cleanupOldPipelineMedia(45);
-            batchResults.push(`✅ #${i + 1} (${timeText}): **${cleanTitle.slice(0, 60)}**`);
-          } catch (err: any) {
-            batchResults.push(`❌ #${i + 1}: Lỗi tải ${vUrl.slice(0, 45)} (${err?.message || 'error'})`);
+        if (isCatnAiBot) {
+          await reply(
+            `🚀 Đã nhận **${allUrls.length} link video** cùng lúc!\n` +
+              `• Chế độ mặc định: **ĐĂNG NGAY — cách nhau 1 tiếng / 1 bài** lên **Fanpage Loài mèo gắn link**\n` +
+              `• Giữ nguyên video & âm thanh gốc, tự làm sạch caption + 1 bình luận mã QR + 5×5 link Aff.\n` +
+              `⏳ Đang tải & xếp lịch lần lượt...`
+          );
+          const batchResults: string[] = [];
+          for (let i = 0; i < allUrls.length; i++) {
+            const vUrl = allUrls[i];
+            const delayMs = i * 60 * 60 * 1000;
+            const timeText = i === 0 ? 'NGAY BÂY GIỜ' : `sau +${i} tiếng`;
+            try {
+              const dl = await downloadVideoNoWatermark(vUrl);
+              const cleanTitle = await translateAndCleanCaption(dl.title);
+              globalSocialPublisher.schedulePartsEvery2Hours({
+                chatId: chatKey,
+                botToken,
+                title: cleanTitle,
+                parts: [{ partIndex: 0, totalParts: 1, filePath: dl.filePath }],
+                platforms: ['facebook_full'],
+                intervalHours: 1,
+                startDelayMs: delayMs,
+                fullVideoPath: dl.filePath,
+                sourceUrl: vUrl,
+                targetFacebookPageId: '1282948524895927',
+                targetFacebookPageName: 'Loài mèo gắn link',
+              });
+              cleanupOldPipelineMedia(45);
+              batchResults.push(`✅ #${i + 1} (${timeText}): **${cleanTitle.slice(0, 60)}**`);
+            } catch (err: any) {
+              batchResults.push(`❌ #${i + 1}: Lỗi tải ${vUrl.slice(0, 45)} (${err?.message || 'error'})`);
+            }
           }
+          await reply(
+            `📋 **HOÀN TẤT XẾP LỊCH ${allUrls.length} VIDEO (CÁCH NHAU 1 TIẾNG/BÀI):**\n` +
+              batchResults.join('\n')
+          );
+          return;
         }
-        await reply(
-          `📋 **HOÀN TẤT XẾP LỊCH ${allUrls.length} VIDEO (CÁCH NHAU 1 TIẾNG/BÀI):**\n` +
-            batchResults.join('\n')
-        );
+
+        // @ChinaVideo_bot: save batch & show interactive Batch Settings Board (choose Original vs Edited for ALL N videos!)
+        const batchState: IBatchVideoState = {
+          urls: allUrls,
+          intervalHours: 1,
+          workMode: 'video',
+          addVietsub: true,
+          enableDubbing: true,
+          ttsVoice: 'random',
+          dubLanguage: 'vi',
+          publishTargets: { facebook: true, tiktok: true, youtube: true },
+          updatedAt: Date.now(),
+        };
+        this.batchVideoByChat.set(chatKey, batchState);
+        await showBatchVideoBoard(batchState);
         return;
       }
 
@@ -2169,6 +2233,130 @@ class AntigravityBotEngine {
             `Em Vince sẽ tải video **KHÔNG LOGO** rồi mở đủ các bước: Tách âm thanh → Văn bản → Sửa văn bản → Lồng tiếng Việt → Cắt clip nhỏ + Vietsub (Ngang 16:9 / Dọc 9:16) ạ!`
         );
         return true;
+      }
+      if (action === 'vb_plat' || action === 'vb_mode' || action === 'vb_sub' || action === 'vb_dub' || action === 'vb_interval' || action === 'vb_lang' || action === 'vb_run') {
+        const b = this.batchVideoByChat.get(chatKey);
+        if (!b || b.urls.length === 0) {
+          await answerCb('Phiên hàng loạt đã trống');
+          await reply('⚠️ Phiên nhiều link đã hết hạn. Hãy dán lại các link video cần đăng nhé!');
+          return true;
+        }
+        if (action === 'vb_plat') {
+          if (val === 'fb') b.publishTargets.facebook = !b.publishTargets.facebook;
+          else if (val === 'tt') b.publishTargets.tiktok = !b.publishTargets.tiktok;
+          else if (val === 'yt') b.publishTargets.youtube = !b.publishTargets.youtube;
+          b.updatedAt = Date.now();
+          await answerCb(`Kênh: ${formatPublishTargetsShort(b.publishTargets)}`);
+          await showBatchVideoBoard(b);
+          return true;
+        }
+        if (action === 'vb_mode') {
+          b.workMode = val === 'podcast' ? 'podcast' : 'video';
+          b.updatedAt = Date.now();
+          await answerCb(b.workMode === 'podcast' ? 'Chế độ Podcast' : 'Chế độ Video');
+          await showBatchVideoBoard(b);
+          return true;
+        }
+        if (action === 'vb_sub') {
+          b.addVietsub = !b.addVietsub;
+          b.updatedAt = Date.now();
+          await answerCb(`Vietsub: ${b.addVietsub ? 'CÓ' : 'KHÔNG'}`);
+          await showBatchVideoBoard(b);
+          return true;
+        }
+        if (action === 'vb_dub') {
+          b.enableDubbing = !b.enableDubbing;
+          b.updatedAt = Date.now();
+          await answerCb(`Lồng tiếng: ${b.enableDubbing ? 'CÓ' : 'KHÔNG'}`);
+          await showBatchVideoBoard(b);
+          return true;
+        }
+        if (action === 'vb_interval') {
+          b.intervalHours = b.intervalHours === 1 ? 2 : b.intervalHours === 2 ? 3 : 1;
+          b.updatedAt = Date.now();
+          await answerCb(`Cách nhau: ${b.intervalHours}h`);
+          await showBatchVideoBoard(b);
+          return true;
+        }
+        if (action === 'vb_lang') {
+          const langs: Array<'vi' | 'en' | 'zh'> = ['vi', 'en', 'zh'];
+          b.dubLanguage = langs[(langs.indexOf(b.dubLanguage) + 1) % langs.length];
+          b.updatedAt = Date.now();
+          await answerCb(`Ngôn ngữ: ${b.dubLanguage.toUpperCase()}`);
+          await showBatchVideoBoard(b);
+          return true;
+        }
+        if (action === 'vb_run') {
+          const t = b.publishTargets;
+          if (!t.facebook && !t.tiktok && !t.youtube) {
+            await answerCb('Chưa chọn kênh!');
+            await reply('⚠️ Hãy bật ít nhất 1 kênh (Facebook, TikTok hoặc YouTube)!');
+            await showBatchVideoBoard(b);
+            return true;
+          }
+          const isOrig = val === 'original';
+          const targetPlatforms: PublishPlatform[] = [];
+          if (t.facebook) targetPlatforms.push('facebook_full');
+          if (t.youtube) targetPlatforms.push('youtube_full');
+          if (t.tiktok) targetPlatforms.push('tiktok_full');
+          const targetShort = formatPublishTargetsShort(t);
+          await answerCb(isOrig ? `Đang đăng GỐC ${b.urls.length} video!` : `Đang chỉnh & đăng ${b.urls.length} video!`);
+          await reply(
+            `🚀 **BẮT ĐẦU XỬ LÝ ${b.urls.length} VIDEO — ${isOrig ? 'BẢN GỐC' : `ĐÃ CHỈNH (${b.workMode === 'podcast' ? 'PODCAST' : 'VIDEO'})`}**\n` +
+              `• Kênh đăng: **${targetShort}** | Cách nhau: **${b.intervalHours} tiếng / 1 bài** (bài 1 đăng ngay)\n` +
+              `⏳ Hệ thống sẽ lần lượt xử lý & xếp lịch đủ **${b.urls.length}/${b.urls.length} video**...`
+          );
+          const batchResults: string[] = [];
+          for (let i = 0; i < b.urls.length; i++) {
+            const vUrl = b.urls[i];
+            const delayMs = i * b.intervalHours * 60 * 60 * 1000;
+            const timeText = i === 0 ? 'NGAY BÂY GIỜ' : `sau +${i * b.intervalHours}h`;
+            try {
+              const dl = await downloadVideoNoWatermark(vUrl);
+              const cleanTitle = await translateAndCleanCaption(dl.title);
+              let finalPath = dl.filePath;
+              if (!isOrig) {
+                const edited = await processFullVideoInChapters({
+                  sourceVideoPath: dl.filePath,
+                  orientation: 'vertical',
+                  targetPlatform: 'tiktok',
+                  chapterSeconds: 0,
+                  maxSourceSeconds: 0,
+                  ttsEngine: 'auto',
+                  ttsVoice: b.ttsVoice || 'random',
+                  enableDubbing: b.enableDubbing,
+                  dubLanguage: b.dubLanguage || 'vi',
+                  addVietsub: b.addVietsub,
+                  blurBackground: true,
+                  usePodcastBackground: b.workMode === 'podcast',
+                });
+                if (edited.parts.length > 0 && edited.parts[0].filePath) {
+                  finalPath = edited.parts[0].filePath;
+                }
+              }
+              globalSocialPublisher.schedulePartsEvery2Hours({
+                chatId: chatKey,
+                botToken,
+                title: cleanTitle,
+                parts: [{ partIndex: 0, totalParts: 1, filePath: finalPath }],
+                platforms: targetPlatforms,
+                intervalHours: b.intervalHours,
+                startDelayMs: delayMs,
+                fullVideoPath: finalPath,
+                sourceUrl: vUrl,
+              });
+              cleanupOldPipelineMedia(45);
+              batchResults.push(`✅ #${i + 1} (${timeText}): **${cleanTitle.slice(0, 60)}**`);
+            } catch (err: any) {
+              batchResults.push(`❌ #${i + 1}: Lỗi ${vUrl.slice(0, 45)} (${err?.message || 'error'})`);
+            }
+          }
+          await reply(
+            `📋 **HOÀN TẤT ${b.urls.length} VIDEO (${isOrig ? 'GỐC' : 'ĐÃ CHỈNH'} • CÁCH ${b.intervalHours}H/BÀI):**\n` +
+              batchResults.join('\n')
+          );
+          return true;
+        }
       }
       if (action === 'vp_dur' || action === 'vp_dur_menu' || action === 'vp_mode' || action === 'vp_dub_toggle' || action === 'vp_lang_toggle' || action === 'vp_pub_plat' || action === 'vp_publish_now' || action === 'vp_approve' || action === 'vp_approve_auto' || action === 'vp_auto_all' || action === 'vp_reject' || action === 'vp_plat' || action === 'vp_audio' || action === 'vp_stt' || action === 'vp_ai_edit' || action === 'vp_manual_edit' || action === 'vp_tts' || action === 'vp_voice_menu' || action === 'vp_set_voice' || action === 'vp_split' || action === 'vp_sub' || action === 'vp_blur' || action === 'vp_schedule_2h' || action === 'vp_render' || action === 'vp_full' || action === 'vp_podcast') {
         const title = this.getHonorific(this.readStore(), chatKey);
