@@ -985,31 +985,53 @@ export function replaceAudioBrandSignature(text: string): string {
  * Auto-translate caption/title to Vietnamese if foreign (if already Vietnamese -> keep as-is),
  * and ALWAYS strip/replace old channel credits (e.g. "Audio 11, An An review" -> "Audio 11, Tiểu Vinh review").
  */
-export async function translateAndCleanCaption(rawCaption: string): Promise<string> {
-  const clean = (rawCaption || '').trim();
-  if (!clean) return 'Tiểu Vinh review';
+function isGenericPlaceholderTitle(s: string): boolean {
+  const t = (s || '').trim();
+  if (!t) return true;
+  // Strip common file extensions and URLs
+  const noExt = t.replace(/\.(mp4|mov|mkv|webm|avi|mp3)$/i, '').replace(/https?:\/\/\S+/gi, '').trim();
+  if (!noExt) return true;
+  // Filenames / bot placeholders like video_123456, tg_video_99, douyin_7428123, full_123, part_1
+  if (/^(video|vid|clip|tg_video|tiktok|douyin|youtube|yt|facebook|fb|download|full|part|output|master|reel|short|media|file)[_\-\s\d]*$/i.test(noExt)) {
+    return true;
+  }
+  // If less than 3 real Unicode letters total, it's just IDs/numbers/punctuation
+  const letters = (noExt.match(/\p{L}/gu) || []).length;
+  if (letters < 3) return true;
+  return false;
+}
+
+export async function translateAndCleanCaption(rawCaption: string, brandName = 'Tiểu Vinh review'): Promise<string> {
+  const clean = (rawCaption || '')
+    .replace(/\.(mp4|mov|mkv|webm|avi|mp3)$/i, '')
+    .replace(/https?:\/\/\S+/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (isGenericPlaceholderTitle(clean)) {
+    return '';
+  }
+  const isCatBrand = /loài mèo/i.test(brandName);
   if (detectVietnameseLanguage(clean)) {
-    return replaceAudioBrandSignature(clean);
+    return isCatBrand ? clean : replaceAudioBrandSignature(clean);
   }
+  // Use deterministic Google Translate first so captions are 100% faithful (ZERO LLM hallucinations!)
   try {
-    const aiRes = await globalAIRouter.routeAndExecute(
-      [
-        {
-          role: 'system',
-          content:
-            'Dịch ngắn gọn, tự nhiên tiêu đề/caption video này sang tiếng Việt (chỉ trả về đúng 1 dòng tiêu đề tiếng Việt, không giải thích). Nếu có tên kênh/review cũ thì đổi thành "Tiểu Vinh review".',
-        },
-        { role: 'user', content: clean.slice(0, 300) },
-      ],
-      'auto',
-      'agy',
-      { temperature: 0.3, timeoutMs: 12000 }
-    );
-    const translated = (aiRes.text || '').trim().replace(/^["']|["']$/g, '');
-    return replaceAudioBrandSignature(translated || clean);
+    const gtUrl =
+      'https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=vi&dt=t&q=' +
+      encodeURIComponent(clean.slice(0, 400));
+    const res = await axios.get(gtUrl, { timeout: 8000 });
+    const segs: any[] = Array.isArray(res.data?.[0]) ? res.data[0] : [];
+    const translated = segs
+      .map((item) => (Array.isArray(item) ? String(item[0] || '') : ''))
+      .join('')
+      .trim();
+    if (translated && translated.length >= 2) {
+      return isCatBrand ? translated : replaceAudioBrandSignature(translated);
+    }
   } catch {
-    return replaceAudioBrandSignature(clean);
+    // Fall back to original caption verbatim (never invent a fake caption with an LLM!)
   }
+  return isCatBrand ? clean : replaceAudioBrandSignature(clean);
 }
 
 export function sanitizeVietnameseCredits(text: string, brandName = 'Vinh Vinh Audio'): { cleaned: string; replacedCount: number } {

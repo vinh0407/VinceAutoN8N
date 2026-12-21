@@ -146,19 +146,21 @@ class SocialPublishScheduler {
   buildCaption(title: string, partIndex: number, totalParts: number, platform: PublishPlatform, brandName?: string): string {
     const isFull = platform === 'facebook_full' || platform === 'youtube_full' || platform === 'tiktok_full' || partIndex === 0;
     const partTag = isFull ? ' (FULL)' : ` — Phần ${partIndex}`;
-    const cleanTitle = replaceAudioBrandSignature(title).slice(0, 120);
+    const cleanTitle = replaceAudioBrandSignature(title || '').trim().slice(0, 120);
     if (brandName && /loài mèo gắn link/i.test(brandName)) {
+      const titleBlock = cleanTitle ? `${cleanTitle}\n\n` : '';
       if (platform === 'tiktok' || platform === 'tiktok_full') {
-        return `${cleanTitle}\n\n#xuhuong #videoAI #loaimeoganlink`;
+        return `${titleBlock}#xuhuong #videoAI #loaimeoganlink`;
       }
       return (
-        `${cleanTitle}\n\n` +
+        `${titleBlock}` +
         `👇 Link sản phẩm ưu đãi ở phần bình luận bên dưới!\n` +
         `#xuhuong #videoAI #loaimeoganlink #viral #review`
       );
     }
     if (platform === 'tiktok' || platform === 'tiktok_full') {
-      return `${cleanTitle}${partTag} | Tiểu Vinh review\n\n#xuhuong #videoAI #ai #tieuvinhreview #vinhvinhaudio #viral`;
+      const head = cleanTitle ? `${cleanTitle}${partTag} | Tiểu Vinh review` : `Tiểu Vinh review${partTag}`;
+      return `${head}\n\n#xuhuong #videoAI #ai #tieuvinhreview #vinhvinhaudio #viral`;
     }
     if (platform === 'youtube_shorts' || platform === 'facebook_reels') {
       return (

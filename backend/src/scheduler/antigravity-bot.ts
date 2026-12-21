@@ -958,12 +958,12 @@ class AntigravityBotEngine {
     };
 
     const publishDirectToCatnAiPage = async (st: IVideoPipelineState, sourceNote?: string) => {
-      const cleanTitle = await translateAndCleanCaption(st.title);
+      const cleanTitle = await translateAndCleanCaption(st.title, 'Loài mèo gắn link');
       st.title = cleanTitle;
       await reply(
         `${sourceNote ? `${sourceNote}\n\n` : ''}` +
           `🚀 **ĐANG ĐĂNG THẲNG LÊN FANPAGE "LOÀI MÈO GẮN LINK"**\n` +
-          `• Tiêu đề: **${cleanTitle}**\n` +
+          `• Tiêu đề: **${cleanTitle || '(Giữ trống — chỉ gắn hashtag)'}**\n` +
           `• Chế độ: Giữ nguyên video & âm thanh gốc (không chỉnh sửa) + tự bình luận 5 link Aff từ kho @Aff_meo_bot\n` +
           `⏳ Vui lòng chờ vài giây...`
       );
@@ -1330,7 +1330,7 @@ class AntigravityBotEngine {
             const timeText = i === 0 ? 'NGAY BÂY GIỜ' : `sau +${i} tiếng`;
             try {
               const dl = await downloadVideoNoWatermark(vUrl);
-              const cleanTitle = await translateAndCleanCaption(dl.title);
+              const cleanTitle = await translateAndCleanCaption(dl.title, 'Loài mèo gắn link');
               const hasCatTikTok = Boolean(
                 globalWorkflowStore.getCredentials()?.TIKTOK_CATNAI_ACCESS_TOKEN || process.env.TIKTOK_CATNAI_ACCESS_TOKEN
               );
@@ -2333,7 +2333,7 @@ class AntigravityBotEngine {
             const timeText = i === 0 ? 'NGAY BÂY GIỜ' : `sau +${i * b.intervalHours}h`;
             try {
               const dl = await downloadVideoNoWatermark(vUrl);
-              const cleanTitle = await translateAndCleanCaption(dl.title);
+              const cleanTitle = await translateAndCleanCaption(dl.title, 'Loài mèo gắn link');
               let finalPath = dl.filePath;
               if (!isOrig) {
                 const edited = await processFullVideoInChapters({
