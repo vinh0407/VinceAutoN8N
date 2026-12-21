@@ -33,6 +33,11 @@ import {
 } from '../utils/video-pipeline.js';
 import { AI_VIDEO_MODELS, AIVideoModelId, generateOpenSourceAIVideo } from '../utils/ai-video-gen.js';
 import {
+  fetchTodayRemoteJobs,
+  formatRemoteJobsMessage,
+  RemoteJobCategory,
+} from '../utils/remote-job-finder.js';
+import {
   getChinaVideoDriveConfig,
   uploadVideoToGoogleDrive,
   cleanupOldPipelineMedia,
@@ -915,7 +920,10 @@ class AntigravityBotEngine {
             { text: '💬 Lịch sử', callback_data: 'ag:history' },
             { text: '🆕 Mới', callback_data: 'ag:newchat' },
           ],
-          [{ text: `🏷️ Đổi xưng hô (${title})`, callback_data: 'ag:title_menu' }],
+          [
+            { text: '💼 Kiếm job hôm nay', callback_data: 'ag:jobs_today:all' },
+            { text: `🏷️ Đổi xưng hô (${title})`, callback_data: 'ag:title_menu' },
+          ],
         ]
       );
     };
@@ -1850,6 +1858,29 @@ class AntigravityBotEngine {
       const action = parts[1];
       const val = parts.slice(2).join(':');
 
+      if (action === 'jobs_today') {
+        const cat = (['all', 'ai', 'video', 'marketing'].includes(val) ? val : 'all') as RemoteJobCategory;
+        const labelMap: Record<RemoteJobCategory, string> = {
+          all: 'Tất cả mới nhất',
+          ai: 'AI / Automation',
+          video: 'Design / Video',
+          marketing: 'Marketing / Content',
+        };
+        await answerCb(`Đang săn job ${labelMap[cat]}...`);
+        const jobs = await fetchTodayRemoteJobs({ category: cat, limit: 8 });
+        await reply(formatRemoteJobsMessage(jobs, labelMap[cat]), [
+          [
+            { text: `${cat === 'all' ? '✅ ' : ''}🌐 Tất cả`, callback_data: 'ag:jobs_today:all' },
+            { text: `${cat === 'ai' ? '✅ ' : ''}🤖 AI / Auto`, callback_data: 'ag:jobs_today:ai' },
+          ],
+          [
+            { text: `${cat === 'video' ? '✅ ' : ''}🎨 Design / Video`, callback_data: 'ag:jobs_today:video' },
+            { text: `${cat === 'marketing' ? '✅ ' : ''}📣 Marketing`, callback_data: 'ag:jobs_today:marketing' },
+          ],
+          [{ text: '🏠 Menu chính', callback_data: 'ag:menu' }],
+        ]);
+        return true;
+      }
       if (action === 'menu') {
         await answerCb();
         await showMainMenu();
@@ -3264,6 +3295,23 @@ class AntigravityBotEngine {
           return true;
         }
         await showTitleSetupPrompt(false);
+        return true;
+      }
+      if (cmd === 'jobs' || cmd === 'job' || cmd === 'kiemjob') {
+        const kw = arg.trim();
+        const label = kw ? `Từ khóa: "${kw}"` : 'Tất cả mới nhất';
+        const jobs = await fetchTodayRemoteJobs({ keyword: kw, limit: 8 });
+        await reply(formatRemoteJobsMessage(jobs, label), [
+          [
+            { text: '🌐 Tất cả', callback_data: 'ag:jobs_today:all' },
+            { text: '🤖 AI / Auto', callback_data: 'ag:jobs_today:ai' },
+          ],
+          [
+            { text: '🎨 Design / Video', callback_data: 'ag:jobs_today:video' },
+            { text: '📣 Marketing', callback_data: 'ag:jobs_today:marketing' },
+          ],
+          [{ text: '🏠 Menu chính', callback_data: 'ag:menu' }],
+        ]);
         return true;
       }
       if (cmd === 'menu' || cmd === 'help' || cmd === 'antigravity') {
