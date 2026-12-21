@@ -905,6 +905,10 @@ class SocialPublishScheduler {
                   );
                   if (edited.parts.length > 0 && edited.parts[0].filePath) {
                     finalPath = edited.parts[0].filePath;
+                    // Delete raw downloaded video immediately once edited output exists!
+                    if (finalPath !== dl.filePath && fs.existsSync(dl.filePath)) {
+                      try { fs.unlinkSync(dl.filePath); } catch { /* ignore */ }
+                    }
                   }
                 } catch (editErr: any) {
                   console.warn(`[SocialPublishScheduler] Edit failed/timed out for ${job.id} (${editErr?.message}) — falling back to original video!`);
