@@ -915,28 +915,42 @@ class SocialPublishScheduler {
             }
           }
           this.writeAll(list);
+          const remainingForBot = list.filter(
+            (other) => other.status === 'scheduled' && other.botToken === job.botToken
+          );
+          const remainingUniqueVideos = new Set(
+            remainingForBot.map((other) => other.sourceUrl || other.title || other.id)
+          ).size;
           await axios
             .post(`https://api.telegram.org/bot${job.botToken}/sendMessage`, {
               chat_id: job.chatId,
               text:
-                `✅ ĐÃ ĐĂNG **${job.platform.toUpperCase()}**: **${job.title} ${partLabel}**!\n` +
+                `✅ ĐÃ ĐĂNG **${job.platform.toUpperCase()}**: **${job.title || '(Không tiêu đề)'} ${partLabel}**!\n` +
                 `🔗 Link video: ${pubRes.postUrl || '(Đã đăng thành công)'}\n` +
-                (isFbPlatform ? `🛒 Đã tự bình luận ${(job.affLinks || []).length} link bán hàng Affiliate!\n` : '') +
-                `📊 Cập nhật Google Sheet: ${job.loggedToSheet ? '✅ Đã ghi' : '⚠️ Chưa đồng bộ'}\n` +
+                (isFbPlatform ? `🛒 Đã tự bình luận 1 ảnh MoMo QR + 5×5 link Affiliate!\n` : '') +
+                `📦 Còn lại: **${remainingUniqueVideos} video chưa đăng** (${remainingForBot.length} lượt chờ đến giờ)\n` +
+                `📊 Cập nhật Google Sheet: ${job.loggedToSheet ? '✅ Đã ghi & xóa khỏi hàng đợi' : '⚠️ Chưa đồng bộ'}\n` +
                 `🗑️ Dọn Google Drive: ${job.deletedFromDrive ? '✅ Đã xóa bản nháp khỏi Drive' : '⏳ Chờ xong các kênh khác'}`,
             })
             .catch(() => undefined);
           continue;
         }
 
-        // Upload failed -> mark notified with EXACT error so user knows why (e.g. needs 1-time login-social-uploader.bat)
+        // Upload failed -> mark notified with EXACT error so user knows why
         job.status = 'notified';
         job.error = pubRes.error;
         this.writeAll(list);
+        const remainingFail = list.filter(
+          (other) => other.status === 'scheduled' && other.botToken === job.botToken
+        );
+        const remainingFailUnique = new Set(
+          remainingFail.map((other) => other.sourceUrl || other.title || other.id)
+        ).size;
 
         const errNote = job.error ? `\n⚠️ Lý do chưa đăng tự động được: ${job.error}\n` : '';
         const msg =
-          `⏰ ĐẾN GIỜ ĐĂNG **${job.platform.toUpperCase()}** — **${job.title} ${partLabel}**!\n${errNote}\n` +
+          `⏰ ĐẾN GIỜ ĐĂNG **${job.platform.toUpperCase()}** — **${job.title || '(Không tiêu đề)'} ${partLabel}**!\n${errNote}` +
+          `📦 Còn lại: **${remainingFailUnique} video chưa đăng** (${remainingFail.length} lượt chờ đến giờ)\n\n` +
           `📝 Caption:\n${job.caption}` +
           (job.commentText ? `\n\n💬 Bình luận 5 link bán hàng:\n${job.commentText}` : '');
         await axios
