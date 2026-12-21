@@ -320,6 +320,7 @@ class SocialPublishScheduler {
     urls: string[];
     platforms: PublishPlatform[];
     intervalHours?: number;
+    startNow?: boolean;
     lazyEditOptions?: ILazyEditOptions;
     targetFacebookPageId?: string;
     targetFacebookPageName?: string;
@@ -329,7 +330,7 @@ class SocialPublishScheduler {
     const intervalMs = Math.max(0.5, options.intervalHours || 1) * 60 * 60 * 1000;
     const isCatnAi = options.targetTikTokKey === 'catnai' || /loài mèo/i.test(options.targetFacebookPageName || '');
 
-    // Find the latest scheduled time for THIS bot so new links ALWAYS go AFTER existing queued links!
+    // Deduplicate: skip URLs that are already pending for this same bot!
     const existingForBot = list.filter(
       (j) =>
         j.status === 'scheduled' &&
@@ -337,16 +338,27 @@ class SocialPublishScheduler {
           ? j.targetTikTokKey === 'catnai' || /loài mèo/i.test(j.targetFacebookPageName || '')
           : !(j.targetTikTokKey === 'catnai' || /loài mèo/i.test(j.targetFacebookPageName || '')))
     );
-    let maxScheduledMs = Date.now();
-    for (const j of existingForBot) {
-      const t = new Date(j.scheduledAt).getTime();
-      if (t > maxScheduledMs) maxScheduledMs = t;
+    const existingUrls = new Set(existingForBot.map((j) => (j.sourceUrl || '').trim()));
+    const freshUrls = Array.from(new Set(options.urls.map((u) => u.trim()).filter(Boolean))).filter(
+      (u) => !existingUrls.has(u)
+    );
+    const urlsToQueue = freshUrls.length > 0 ? freshUrls : Array.from(new Set(options.urls.map((u) => u.trim()).filter(Boolean)));
+
+    // If startNow is true (e.g. user clicked Publish Edited / Publish Original), start #1 RIGHT NOW!
+    // Otherwise append after the latest valid scheduled time (never more than 12h in the future).
+    let startMs = Date.now();
+    if (!options.startNow && existingForBot.length > 0) {
+      let maxScheduledMs = Date.now();
+      for (const j of existingForBot) {
+        const t = new Date(j.scheduledAt).getTime();
+        if (t > maxScheduledMs) maxScheduledMs = t;
+      }
+      startMs = Math.min(maxScheduledMs + intervalMs, Date.now() + 12 * 60 * 60 * 1000);
     }
-    const startMs = existingForBot.length > 0 ? maxScheduledMs + intervalMs : Date.now();
     const created: IScheduledVideoPost[] = [];
     const affComment = this.buildFiveAffLinksComment();
 
-    options.urls.forEach((rawUrl, i) => {
+    urlsToQueue.forEach((rawUrl, i) => {
       const vUrl = rawUrl.trim();
       const scheduledIso = new Date(startMs + i * intervalMs).toISOString();
       const groupId = `q_${uuidv4().slice(0, 8)}`;
@@ -391,7 +403,47 @@ class SocialPublishScheduler {
 
     this.writeAll(list);
     void this.tick();
-    return { jobs: created, count: options.urls.length };
+    return { jobs: created, count: urlsToQueue.length };
+  }
+
+  /** Repack all currently scheduled jobs starting RIGHT NOW (+0h, +1h, +2h...) and remove duplicates. */
+  repackQueueNow(intervalHours = 1): { kept: number; removed: number } {
+    const list = this.readAll();
+    const intervalMs = Math.max(0.5, intervalHours) * 60 * 60 * 1000;
+    const scheduled = list.filter((j) => j.status === 'scheduled');
+    const others = list.filter((j) => j.status !== 'scheduled');
+
+    const seen = new Set<string>();
+    const kept: IScheduledVideoPost[] = [];
+    let removed = 0;
+    let cursor = Date.now();
+
+    const groups = new Map<string, IScheduledVideoPost[]>();
+    for (const j of scheduled) {
+      const urlKey = `${j.botToken.split(':')[0]}|${(j.sourceUrl || j.title || j.id).trim()}`;
+      const dupKey = `${urlKey}|${j.platform}`;
+      if (seen.has(dupKey)) {
+        removed++;
+        continue;
+      }
+      seen.add(dupKey);
+      const arr = groups.get(urlKey) || [];
+      arr.push(j);
+      groups.set(urlKey, arr);
+    }
+
+    for (const jobs of groups.values()) {
+      const iso = new Date(cursor).toISOString();
+      for (const j of jobs) {
+        j.scheduledAt = iso;
+        kept.push(j);
+      }
+      cursor += intervalMs;
+    }
+
+    this.writeAll([...others, ...kept]);
+    void this.tick();
+    return { kept: kept.length, removed };
   }
 
   private async publishToFacebookPage(job: IScheduledVideoPost): Promise<{ ok: boolean; postUrl?: string; error?: string }> {

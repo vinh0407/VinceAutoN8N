@@ -2310,6 +2310,7 @@ class AntigravityBotEngine {
             urls: b.urls,
             platforms: targetPlatforms,
             intervalHours: b.intervalHours,
+            startNow: true,
             lazyEditOptions: isOrig
               ? { mode: 'original' }
               : {
