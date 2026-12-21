@@ -186,6 +186,7 @@ export function createServer() {
       res.status(400).send('Chưa có TIKTOK_CLIENT_KEY. Hãy mở @ChinaVideo_bot → Cài API YouTube / TikTok và dán CLIENT_KEY | CLIENT_SECRET trước.');
       return;
     }
+    const botTag = String(req.query.bot || '').toLowerCase() === 'catnai' ? 'catnai' : 'tieuvinh';
     const redirectUri = `${getPublicBaseUrl(req)}/auth/tiktok/callback`;
     const authUrl =
       'https://www.tiktok.com/v2/auth/authorize/?' +
@@ -194,13 +195,14 @@ export function createServer() {
         scope: 'user.info.basic,video.upload,video.publish',
         response_type: 'code',
         redirect_uri: redirectUri,
-        state: 'vinceauto_tt',
+        state: `vinceauto_tt_${botTag}`,
       }).toString();
     res.redirect(authUrl);
   });
 
   app.get('/auth/tiktok/callback', async (req, res) => {
     const code = String(req.query.code || '').trim();
+    const isCatnAi = String(req.query.state || '').includes('catnai');
     if (!code) {
       res.status(400).send(`❌ TikTok OAuth lỗi: ${String(req.query.error_description || req.query.error || 'Thiếu code')}`);
       return;
@@ -227,18 +229,28 @@ export function createServer() {
         res.status(400).send(`⚠️ TikTok không trả về access_token: ${JSON.stringify(tokRes.data || {})}`);
         return;
       }
-      globalWorkflowStore.setCredentials({
-        TIKTOK_ACCESS_TOKEN: accessToken,
-        ...(refreshToken ? { TIKTOK_REFRESH_TOKEN: refreshToken } : {}),
-      });
-      process.env.TIKTOK_ACCESS_TOKEN = accessToken;
-      if (refreshToken) process.env.TIKTOK_REFRESH_TOKEN = refreshToken;
+      if (isCatnAi) {
+        globalWorkflowStore.setCredentials({
+          TIKTOK_CATNAI_ACCESS_TOKEN: accessToken,
+          ...(refreshToken ? { TIKTOK_CATNAI_REFRESH_TOKEN: refreshToken } : {}),
+        });
+        process.env.TIKTOK_CATNAI_ACCESS_TOKEN = accessToken;
+        if (refreshToken) process.env.TIKTOK_CATNAI_REFRESH_TOKEN = refreshToken;
+      } else {
+        globalWorkflowStore.setCredentials({
+          TIKTOK_ACCESS_TOKEN: accessToken,
+          ...(refreshToken ? { TIKTOK_REFRESH_TOKEN: refreshToken } : {}),
+        });
+        process.env.TIKTOK_ACCESS_TOKEN = accessToken;
+        if (refreshToken) process.env.TIKTOK_REFRESH_TOKEN = refreshToken;
+      }
       await globalCloudBackup.push();
+      const label = isCatnAi ? '@CatnAI_bot (Loài mèo gắn link)' : '@ChinaVideo_bot (Tiểu Vinh review)';
       res.status(200).send(
         '<!doctype html><html><head><meta charset="utf-8"><title>TikTok API Connected</title></head>' +
           '<body style="font-family:sans-serif;background:#0f172a;color:#e2e8f0;padding:32px;text-align:center;">' +
-          '<h2>✅ ĐÃ KẾT NỐI TIKTOK CONTENT POSTING API THÀNH CÔNG!</h2>' +
-          '<p>Access Token & Refresh Token đã được tự động lưu lên Cloud Backup 24/7 (tự gia hạn tự động). Bạn có thể đóng trang này và quay lại <b>@ChinaVideo_bot</b> để bấm <b>🚀 ĐĂNG NGAY</b> lên TikTok!</p>' +
+          `<h2>✅ ĐÃ KẾT NỐI TIKTOK CHO ${label} THÀNH CÔNG!</h2>` +
+          '<p>Access Token & Refresh Token đã được tự động lưu riêng biệt lên Cloud Backup 24/7 (tự gia hạn tự động).</p>' +
           '</body></html>'
       );
     } catch (err: any) {

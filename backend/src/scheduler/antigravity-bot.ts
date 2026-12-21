@@ -807,15 +807,25 @@ class AntigravityBotEngine {
           globalMMOVault.read().sheets.videoKoc?.url ||
           'https://docs.google.com/spreadsheets/d/1-77Er_AWE7xOZID2jBC0JOKBpBt4BLo4zPtSI6as764/edit';
         const fbUrl = 'https://www.facebook.com/1282948524895927';
+        const hasCatTikTok = Boolean(
+          globalWorkflowStore.getCredentials()?.TIKTOK_CATNAI_ACCESS_TOKEN || process.env.TIKTOK_CATNAI_ACCESS_TOKEN
+        );
+        const baseUrl = String(process.env.RENDER_EXTERNAL_URL || 'https://vinceauto-backend.onrender.com').replace(/\/$/, '');
         await reply(
           `🐱 **LOÀI MÈO GẮN LINK — ĐĂNG NHANH (@CatnAI_bot)**\n` +
-            `• Chỉ cần **gửi thẳng Link Video** (TikTok / Douyin / Facebook / YouTube) hoặc **gửi File Video** vào đây!\n` +
-            `• Bot tự động: **Tải không logo → Giữ nguyên video & âm thanh gốc → Đăng thẳng lên Fanpage "Loài mèo gắn link" + tự bình luận 5 link Aff từ kho @Aff_meo_bot**.\n` +
-            `• Không cần chỉnh sửa hay bấm duyệt nhiều bước!`,
+            `• Chỉ cần **gửi thẳng Link Video** hoặc **gửi File Video** vào đây (gửi nhiều link tự cách nhau **1 tiếng/bài**)!\n` +
+            `• Kênh đang kết nối: ✅ Facebook **Loài mèo gắn link** | ${hasCatTikTok ? '✅ TikTok đã kết nối' : '⬜ TikTok chưa kết nối'}\n` +
+            `• Tự động giữ nguyên video gốc + 1 bình luận ảnh mã QR + 5×5 link Aff.`,
           [
             [
               { text: '🐱 Mở Trang Loài mèo gắn link', url: fbUrl },
               { text: '📝 Sheet Bài Đã Đăng', url: postsSheetUrl },
+            ],
+            [
+              {
+                text: hasCatTikTok ? '🔄 Đổi acc TikTok (Con mèo)' : '🎵 Kết nối acc TikTok (Con mèo)',
+                url: `${baseUrl}/auth/tiktok?bot=catnai`,
+              },
             ],
           ]
         );
@@ -957,17 +967,22 @@ class AntigravityBotEngine {
           `• Chế độ: Giữ nguyên video & âm thanh gốc (không chỉnh sửa) + tự bình luận 5 link Aff từ kho @Aff_meo_bot\n` +
           `⏳ Vui lòng chờ vài giây...`
       );
+      const hasCatTikTok = Boolean(
+        globalWorkflowStore.getCredentials()?.TIKTOK_CATNAI_ACCESS_TOKEN || process.env.TIKTOK_CATNAI_ACCESS_TOKEN
+      );
+      const catPlatforms: PublishPlatform[] = hasCatTikTok ? ['facebook_full', 'tiktok_full'] : ['facebook_full'];
       globalSocialPublisher.schedulePartsEvery2Hours({
         chatId: chatKey,
         botToken,
         title: cleanTitle,
         parts: [{ partIndex: 0, totalParts: 1, filePath: st.videoPath }],
-        platforms: ['facebook_full'],
+        platforms: catPlatforms,
         intervalHours: 2,
         fullVideoPath: st.videoPath,
         sourceUrl: st.sourceUrl,
         targetFacebookPageId: '1282948524895927',
         targetFacebookPageName: 'Loài mèo gắn link',
+        targetTikTokKey: 'catnai',
       });
     };
 
@@ -1316,18 +1331,23 @@ class AntigravityBotEngine {
             try {
               const dl = await downloadVideoNoWatermark(vUrl);
               const cleanTitle = await translateAndCleanCaption(dl.title);
+              const hasCatTikTok = Boolean(
+                globalWorkflowStore.getCredentials()?.TIKTOK_CATNAI_ACCESS_TOKEN || process.env.TIKTOK_CATNAI_ACCESS_TOKEN
+              );
+              const catPlatforms: PublishPlatform[] = hasCatTikTok ? ['facebook_full', 'tiktok_full'] : ['facebook_full'];
               globalSocialPublisher.schedulePartsEvery2Hours({
                 chatId: chatKey,
                 botToken,
                 title: cleanTitle,
                 parts: [{ partIndex: 0, totalParts: 1, filePath: dl.filePath }],
-                platforms: ['facebook_full'],
+                platforms: catPlatforms,
                 intervalHours: 1,
                 startDelayMs: delayMs,
                 fullVideoPath: dl.filePath,
                 sourceUrl: vUrl,
                 targetFacebookPageId: '1282948524895927',
                 targetFacebookPageName: 'Loài mèo gắn link',
+                targetTikTokKey: 'catnai',
               });
               cleanupOldPipelineMedia(45);
               batchResults.push(`✅ #${i + 1} (${timeText}): **${cleanTitle.slice(0, 60)}**`);

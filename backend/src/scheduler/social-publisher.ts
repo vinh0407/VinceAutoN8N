@@ -36,6 +36,7 @@ export interface IScheduledVideoPost {
   sourceUrl?: string;
   targetFacebookPageId?: string;
   targetFacebookPageName?: string;
+  targetTikTokKey?: 'tieuvinh' | 'catnai';
   scheduledAt: string; // ISO string (Part 1 = immediate, then 2 hours apart!)
   status: 'scheduled' | 'published' | 'notified' | 'failed';
   postUrl?: string;
@@ -187,6 +188,7 @@ class SocialPublishScheduler {
     sourceUrl?: string;
     targetFacebookPageId?: string;
     targetFacebookPageName?: string;
+    targetTikTokKey?: 'tieuvinh' | 'catnai';
     startDelayMs?: number;
   }): IScheduledVideoPost[] {
     const list = this.readAll();
@@ -238,6 +240,7 @@ class SocialPublishScheduler {
           sourceUrl: options.sourceUrl,
           targetFacebookPageId: options.targetFacebookPageId,
           targetFacebookPageName: options.targetFacebookPageName,
+          targetTikTokKey: options.targetTikTokKey,
           scheduledAt: new Date(baseTime).toISOString(),
           status: 'scheduled',
           createdAt: new Date().toISOString(),
@@ -482,11 +485,14 @@ class SocialPublishScheduler {
     }
   }
 
-  private async refreshTikTokAccessTokenIfPossible(): Promise<string> {
+  private async refreshTikTokAccessTokenIfPossible(targetTikTokKey: 'tieuvinh' | 'catnai' = 'tieuvinh'): Promise<string> {
     const creds = globalWorkflowStore.getCredentials() || {};
     const clientKey = String(creds.TIKTOK_CLIENT_KEY || process.env.TIKTOK_CLIENT_KEY || '').trim();
     const clientSecret = String(creds.TIKTOK_CLIENT_SECRET || process.env.TIKTOK_CLIENT_SECRET || '').trim();
-    const refreshToken = String(creds.TIKTOK_REFRESH_TOKEN || process.env.TIKTOK_REFRESH_TOKEN || '').trim();
+    const isCatnAi = targetTikTokKey === 'catnai';
+    const refreshEnv = isCatnAi ? 'TIKTOK_CATNAI_REFRESH_TOKEN' : 'TIKTOK_REFRESH_TOKEN';
+    const accessEnv = isCatnAi ? 'TIKTOK_CATNAI_ACCESS_TOKEN' : 'TIKTOK_ACCESS_TOKEN';
+    const refreshToken = String(creds[refreshEnv] || process.env[refreshEnv] || '').trim();
     if (!clientKey || !clientSecret || !refreshToken) return '';
     try {
       const res = await axios.post(
@@ -503,11 +509,11 @@ class SocialPublishScheduler {
       const newRefresh = String(res.data?.refresh_token || refreshToken).trim();
       if (newAccess) {
         globalWorkflowStore.setCredentials({
-          TIKTOK_ACCESS_TOKEN: newAccess,
-          TIKTOK_REFRESH_TOKEN: newRefresh,
+          [accessEnv]: newAccess,
+          [refreshEnv]: newRefresh,
         });
-        process.env.TIKTOK_ACCESS_TOKEN = newAccess;
-        process.env.TIKTOK_REFRESH_TOKEN = newRefresh;
+        process.env[accessEnv] = newAccess;
+        process.env[refreshEnv] = newRefresh;
         void globalCloudBackup.push();
         return newAccess;
       }
@@ -519,15 +525,19 @@ class SocialPublishScheduler {
 
   private async publishToTikTokContentApi(job: IScheduledVideoPost): Promise<{ ok: boolean; postUrl?: string; error?: string; notConfigured?: boolean }> {
     const creds = globalWorkflowStore.getCredentials() || {};
-    let accessToken = String(creds.TIKTOK_ACCESS_TOKEN || process.env.TIKTOK_ACCESS_TOKEN || '').trim();
+    const tkKey: 'tieuvinh' | 'catnai' =
+      job.targetTikTokKey === 'catnai' || /loài mèo/i.test(job.targetFacebookPageName || '') ? 'catnai' : 'tieuvinh';
+    const accessEnv = tkKey === 'catnai' ? 'TIKTOK_CATNAI_ACCESS_TOKEN' : 'TIKTOK_ACCESS_TOKEN';
+    let accessToken = String(creds[accessEnv] || process.env[accessEnv] || '').trim();
     if (!accessToken) {
-      accessToken = await this.refreshTikTokAccessTokenIfPossible();
+      accessToken = await this.refreshTikTokAccessTokenIfPossible(tkKey);
     }
     if (!accessToken) {
+      const authHint = tkKey === 'catnai' ? '/auth/tiktok?bot=catnai' : '/auth/tiktok';
       return {
         ok: false,
         notConfigured: true,
-        error: 'Chưa cấu hình TikTok Content Posting API (bấm nút ⚙️ Cài API YouTube / TikTok bên dưới để dán Token hoặc Client Key/Secret)',
+        error: `Chưa kết nối tài khoản TikTok cho ${tkKey === 'catnai' ? 'Loài mèo gắn link (@CatnAI_bot)' : 'Tiểu Vinh review (@ChinaVideo_bot)'} (bấm https://vinceauto-backend.onrender.com${authHint})`,
       };
     }
     if (!job.videoPath || !fs.existsSync(job.videoPath)) {
@@ -595,7 +605,7 @@ class SocialPublishScheduler {
     } catch (err: any) {
       const status = err?.response?.status;
       if (status === 401) {
-        const refreshed = await this.refreshTikTokAccessTokenIfPossible();
+        const refreshed = await this.refreshTikTokAccessTokenIfPossible(tkKey);
         if (refreshed) {
           try {
             return await doUpload(refreshed);
