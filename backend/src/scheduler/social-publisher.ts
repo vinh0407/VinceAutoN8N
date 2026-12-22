@@ -386,9 +386,10 @@ class SocialPublishScheduler {
         };
         list.push(job);
         created.push(job);
-        // Mirror queued link into Google Sheet (appended to the end)
+        // Mirror queued link into the bot's dedicated queue tab (HangCho_ChineseVideo or HangCho_ConMeo)
+        const queueCategory = isCatnAi ? 'queueCatnAi' : 'queueChinaVideo';
         void globalMMOVault
-          .syncRowToGoogleSheet('videoKoc', [
+          .syncRowToGoogleSheet(queueCategory, [
             job.id,
             scheduledIso,
             `${isCatnAi ? 'Loài mèo' : 'Tiểu Vinh'} • ${plat}`,
@@ -396,6 +397,7 @@ class SocialPublishScheduler {
             (affComment.urls || []).join(' | '),
             `(${options.lazyEditOptions?.mode === 'edited' ? 'ĐÃ CHỈNH' : 'GỐC'})`,
             '⏳ Chờ đến giờ mới tải',
+            '',
           ])
           .catch(() => undefined);
       }
@@ -949,18 +951,21 @@ class SocialPublishScheduler {
           job.status = 'published';
           job.postUrl = pubRes.postUrl;
           const affStr = (job.affLinks || []).join(' | ');
+          const isCatnAiJob = job.targetTikTokKey === 'catnai' || /loài mèo/i.test(job.targetFacebookPageName || '');
+          const queueCategory = isCatnAiJob ? 'queueCatnAi' : 'queueChinaVideo';
+          // Log published post link + original link into the separate published-links sheet (03_Video_TikTok_Reels_KOC)
           const sheetSync = await globalMMOVault.syncRowToGoogleSheet('videoKoc', [
             job.id,
             new Date().toISOString(),
-            job.platform,
-            pubRes.postUrl || path.basename(job.videoPath),
+            `${isCatnAiJob ? 'Loài mèo' : 'Tiểu Vinh'} • ${job.platform}`,
+            pubRes.postUrl || job.sourceUrl || path.basename(job.videoPath),
             affStr,
-            `${job.title} ${partLabel}`,
-            'Đã đăng & Đã xóa Drive',
+            `${job.title} ${partLabel}${job.sourceUrl ? ` | Gốc: ${job.sourceUrl}` : ''}`,
+            'Đã đăng & Đã xóa hàng chờ',
           ]);
           job.loggedToSheet = sheetSync.synced;
-          // Remove pending queue row from Google Sheet (saves clutter/cost once published!)
-          void globalMMOVault.removeRowFromGoogleSheet('videoKoc', job.id).catch(() => undefined);
+          // Remove pending queue row from the bot's dedicated queue tab to save space!
+          void globalMMOVault.removeRowFromGoogleSheet(queueCategory, job.id).catch(() => undefined);
           const stillPendingSameDrive = job.driveFileId
             ? list.some((other) => other.id !== job.id && other.driveFileId === job.driveFileId && other.status === 'scheduled')
             : false;

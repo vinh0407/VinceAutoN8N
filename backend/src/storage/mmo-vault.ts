@@ -5,7 +5,14 @@ import { v4 as uuidv4 } from 'uuid';
 import { globalWorkflowStore } from './store.js';
 import { globalAccountsStore } from './accounts-store.js';
 
-export type SheetCategory = 'shopee' | 'flashSale' | 'videoKoc' | 'digitalFreelance' | 'revenue';
+export type SheetCategory =
+  | 'shopee'
+  | 'flashSale'
+  | 'videoKoc'
+  | 'queueChinaVideo'
+  | 'queueCatnAi'
+  | 'digitalFreelance'
+  | 'revenue';
 
 export interface IVaultLinkItem {
   id: string;
@@ -76,6 +83,18 @@ const SHEET_SPECS = {
     color: '#7c3aed',
     headers: ['ID', 'Thời Gian', 'Nền Tảng', 'Link Video / Sản Phẩm', 'Link Affiliate', 'Hook / Ghi Chú', 'Trạng Thái'],
   },
+  queueChinaVideo: {
+    fileName: '06_HangCho_Video_2Bot',
+    tab: 'HangCho_ChineseVideo',
+    color: '#2563eb',
+    headers: ['ID', 'Thời Gian Đăng', 'Bot / Nền Tảng', 'Link Video Gốc', 'Link Aff (5 link)', 'Chế Độ Chỉnh', 'Trạng Thái', 'Link Ảnh/Drive (nếu sửa lại)'],
+  },
+  queueCatnAi: {
+    fileName: '06_HangCho_Video_2Bot',
+    tab: 'HangCho_ConMeo',
+    color: '#ec4899',
+    headers: ['ID', 'Thời Gian Đăng', 'Bot / Nền Tảng', 'Link Video Gốc', 'Link Aff (5 link)', 'Chế Độ Chỉnh', 'Trạng Thái', 'Link Ảnh/Drive (nếu sửa lại)'],
+  },
   digitalFreelance: {
     fileName: '04_Digital_SEO_Freelance',
     tab: 'LeadsAndSEO',
@@ -127,9 +146,70 @@ function setupVinceAutoKhoMMO() {
   return created;
 }
 
+function getOrCreateQueueSheetByCategory(category) {
+  const props = PropertiesService.getScriptProperties();
+  const spec = SHEET_SPECS[category];
+  if (!spec) return null;
+
+  const isQueuePair = category === 'queueChinaVideo' || category === 'queueCatnAi';
+  const propKey = isQueuePair ? 'SHEET_QUEUE_2BOT' : ('SHEET_' + category);
+  let ssId = props.getProperty(propKey);
+  let ss = null;
+  if (ssId) {
+    try { ss = SpreadsheetApp.openById(ssId); } catch (e) { ss = null; }
+  }
+  if (!ss) {
+    let folderIt = DriveApp.getFoldersByName(FOLDER_NAME);
+    let folder = folderIt.hasNext() ? folderIt.next() : DriveApp.createFolder(FOLDER_NAME);
+    ss = SpreadsheetApp.create(spec.fileName);
+    const file = DriveApp.getFileById(ss.getId());
+    folder.addFile(file);
+    DriveApp.getRootFolder().removeFile(file);
+    props.setProperty(propKey, ss.getId());
+    if (isQueuePair) {
+      props.setProperty('SHEET_queueChinaVideo', ss.getId());
+      props.setProperty('SHEET_queueCatnAi', ss.getId());
+    }
+  }
+
+  let sheet = ss.getSheetByName(spec.tab);
+  if (!sheet) {
+    const first = ss.getSheets()[0];
+    if (first && first.getLastRow() === 0 && (first.getName() === 'Sheet1' || first.getName() === 'Trang tính1')) {
+      sheet = first;
+      sheet.setName(spec.tab);
+    } else {
+      sheet = ss.insertSheet(spec.tab);
+    }
+    sheet.appendRow(spec.headers);
+    sheet.setFrozenRows(1);
+    sheet.getRange(1, 1, 1, spec.headers.length).setBackground(spec.color).setFontColor('#ffffff').setFontWeight('bold');
+    sheet.autoResizeColumns(1, spec.headers.length);
+  }
+  return { ss: ss, sheet: sheet, id: ss.getId(), url: ss.getUrl() };
+}
+
+function compactSheetRows(sheet) {
+  const values = sheet.getDataRange().getValues();
+  let removed = 0;
+  for (let i = values.length - 1; i >= 1; i--) {
+    const row = values[i];
+    const isEmpty = row.every(function (c) { return String(c || '').trim() === ''; });
+    const status = String(row[6] || '').toLowerCase();
+    const isDone = status.indexOf('đã đăng') !== -1 || status.indexOf('đã xóa') !== -1;
+    if (isEmpty || isDone) {
+      sheet.deleteRow(i + 1);
+      removed++;
+    }
+  }
+  return removed;
+}
+
 function doPost(e) {
   try {
     const body = JSON.parse(e.postData.contents || '{}');
+    const category = body.category || 'shopee';
+
     if (body.action === 'uploadVideo' && body.base64Data) {
       const subName = body.subfolder === 'Video_Da_Chinh_Sua' ? 'Video_Da_Chinh_Sua' : 'Video_Goc';
       let rootIt = DriveApp.getFoldersByName('ChinaVideo');
@@ -154,20 +234,78 @@ function doPost(e) {
         return ContentService.createTextOutput(JSON.stringify({ ok: false, error: String(ex) })).setMimeType(ContentService.MimeType.JSON);
       }
     }
-    const category = body.category || 'shopee';
-    const row = Array.isArray(body.row) ? body.row : [new Date().toISOString(), JSON.stringify(body)];
-    const props = PropertiesService.getScriptProperties();
-    let sheetId = props.getProperty('SHEET_' + category);
-    if (!sheetId) {
-      setupVinceAutoKhoMMO();
-      sheetId = props.getProperty('SHEET_' + category);
+
+    if (body.action === 'delete' && body.id) {
+      const target = getOrCreateQueueSheetByCategory(category);
+      if (!target) return ContentService.createTextOutput(JSON.stringify({ ok: false, error: 'Unknown category' })).setMimeType(ContentService.MimeType.JSON);
+      const values = target.sheet.getDataRange().getValues();
+      let deleted = 0;
+      for (let i = values.length - 1; i >= 1; i--) {
+        if (String(values[i][0] || '').trim() === String(body.id).trim()) {
+          target.sheet.deleteRow(i + 1);
+          deleted++;
+        }
+      }
+      return ContentService.createTextOutput(JSON.stringify({ ok: true, deleted: deleted, category: category })).setMimeType(ContentService.MimeType.JSON);
     }
-    const ss = SpreadsheetApp.openById(sheetId);
-    const sheet = ss.getActiveSheet();
-    sheet.appendRow(row);
-    return ContentService.createTextOutput(
-      JSON.stringify({ ok: true, category: category, spreadsheetId: sheetId, url: ss.getUrl() })
-    ).setMimeType(ContentService.MimeType.JSON);
+
+    if (body.action === 'updateStatus' && body.id) {
+      const target = getOrCreateQueueSheetByCategory(category);
+      if (!target) return ContentService.createTextOutput(JSON.stringify({ ok: false, error: 'Unknown category' })).setMimeType(ContentService.MimeType.JSON);
+      const values = target.sheet.getDataRange().getValues();
+      let updated = 0;
+      for (let i = 1; i < values.length; i++) {
+        if (String(values[i][0] || '').trim() === String(body.id).trim()) {
+          if (body.status !== undefined) target.sheet.getRange(i + 1, 7).setValue(body.status);
+          if (body.driveOrAssetUrl !== undefined) target.sheet.getRange(i + 1, 8).setValue(body.driveOrAssetUrl);
+          updated++;
+        }
+      }
+      return ContentService.createTextOutput(JSON.stringify({ ok: true, updated: updated, category: category })).setMimeType(ContentService.MimeType.JSON);
+    }
+
+    if (body.action === 'listQueue') {
+      const target = getOrCreateQueueSheetByCategory(category);
+      if (!target) return ContentService.createTextOutput(JSON.stringify({ ok: false, error: 'Unknown category' })).setMimeType(ContentService.MimeType.JSON);
+      const values = target.sheet.getDataRange().getValues();
+      const rows = [];
+      for (let i = 1; i < values.length; i++) {
+        const r = values[i];
+        if (!String(r[0] || '').trim() && !String(r[3] || '').trim()) continue;
+        rows.push({
+          id: String(r[0] || ''),
+          scheduledAt: String(r[1] || ''),
+          platform: String(r[2] || ''),
+          sourceUrl: String(r[3] || ''),
+          affLinks: String(r[4] || ''),
+          editMode: String(r[5] || ''),
+          status: String(r[6] || ''),
+          driveOrAssetUrl: String(r[7] || ''),
+        });
+      }
+      return ContentService.createTextOutput(JSON.stringify({ ok: true, category: category, url: target.url, rows: rows })).setMimeType(ContentService.MimeType.JSON);
+    }
+
+    if (body.action === 'compact') {
+      const cats = category === 'all' ? ['queueChinaVideo', 'queueCatnAi'] : [category];
+      const result = {};
+      cats.forEach(function (c) {
+        const target = getOrCreateQueueSheetByCategory(c);
+        if (target) result[c] = compactSheetRows(target.sheet);
+      });
+      return ContentService.createTextOutput(JSON.stringify({ ok: true, compacted: result })).setMimeType(ContentService.MimeType.JSON);
+    }
+
+    const row = Array.isArray(body.row) ? body.row : [new Date().toISOString(), JSON.stringify(body)];
+    const target = getOrCreateQueueSheetByCategory(category);
+    if (target) {
+      target.sheet.appendRow(row);
+      return ContentService.createTextOutput(
+        JSON.stringify({ ok: true, category: category, spreadsheetId: target.id, url: target.url })
+      ).setMimeType(ContentService.MimeType.JSON);
+    }
+    return ContentService.createTextOutput(JSON.stringify({ ok: false, error: 'Invalid category' }))
+      .setMimeType(ContentService.MimeType.JSON);
   } catch (err) {
     return ContentService.createTextOutput(JSON.stringify({ ok: false, error: String(err) }))
       .setMimeType(ContentService.MimeType.JSON);
@@ -193,6 +331,8 @@ function defaultVault(): IMMOVaultData {
       shopee: { name: '01_Kho_Link_Shopee_Affiliate', spreadsheetId: '', url: '' },
       flashSale: { name: '02_FlashSale_DangBai_Auto', spreadsheetId: '', url: '' },
       videoKoc: { name: '03_Video_TikTok_Reels_KOC', spreadsheetId: '', url: '' },
+      queueChinaVideo: { name: '06_HangCho_Video_2Bot (Tab: HangCho_ChineseVideo)', spreadsheetId: '', url: '' },
+      queueCatnAi: { name: '06_HangCho_Video_2Bot (Tab: HangCho_ConMeo)', spreadsheetId: '', url: '' },
       digitalFreelance: { name: '04_Digital_SEO_Freelance', spreadsheetId: '', url: '' },
       revenue: { name: '05_BaoCao_DoanhThu_MMO', spreadsheetId: '', url: '' },
     },
@@ -265,6 +405,42 @@ class MMOVaultStore {
       return { removed: true };
     } catch {
       return { removed: false };
+    }
+  }
+
+  async updateRowInGoogleSheet(
+    category: SheetCategory,
+    rowId: string,
+    patch: { status?: string; driveOrAssetUrl?: string }
+  ): Promise<{ updated: boolean }> {
+    const cur = this.read();
+    const webhookUrl = String(
+      cur.appsScriptWebhookUrl || globalWorkflowStore.getCredentials()?.APPS_SCRIPT_WEBHOOK_URL || process.env.APPS_SCRIPT_WEBHOOK_URL || ''
+    ).trim();
+    if (!webhookUrl || !rowId) return { updated: false };
+    try {
+      const res = await axios.post(
+        webhookUrl,
+        { action: 'updateStatus', category, id: rowId, ...patch },
+        { timeout: 12000, maxRedirects: 5 }
+      );
+      return { updated: Boolean(res.data?.ok) };
+    } catch {
+      return { updated: false };
+    }
+  }
+
+  async compactQueueSheet(category: SheetCategory | 'all' = 'all'): Promise<{ ok: boolean; compacted?: Record<string, number> }> {
+    const cur = this.read();
+    const webhookUrl = String(
+      cur.appsScriptWebhookUrl || globalWorkflowStore.getCredentials()?.APPS_SCRIPT_WEBHOOK_URL || process.env.APPS_SCRIPT_WEBHOOK_URL || ''
+    ).trim();
+    if (!webhookUrl) return { ok: false };
+    try {
+      const res = await axios.post(webhookUrl, { action: 'compact', category }, { timeout: 15000, maxRedirects: 5 });
+      return { ok: Boolean(res.data?.ok), compacted: res.data?.compacted };
+    } catch {
+      return { ok: false };
     }
   }
 
