@@ -270,12 +270,15 @@ class MMOVaultStore {
 
   async syncRowToGoogleSheet(category: SheetCategory, row: (string | number)[]): Promise<{ synced: boolean; sheetUrl?: string }> {
     const cur = this.read();
+    const webhookUrl = String(
+      cur.appsScriptWebhookUrl || globalWorkflowStore.getCredentials()?.APPS_SCRIPT_WEBHOOK_URL || process.env.APPS_SCRIPT_WEBHOOK_URL || ''
+    ).trim();
 
     // Priority 1: Permanent Google Apps Script Web App URL (never expires!)
-    if (cur.appsScriptWebhookUrl && cur.appsScriptWebhookUrl.startsWith('http')) {
+    if (webhookUrl && webhookUrl.startsWith('http')) {
       try {
         const res = await axios.post(
-          cur.appsScriptWebhookUrl,
+          webhookUrl,
           { category, row },
           { timeout: 15000, maxRedirects: 5 }
         );
@@ -287,9 +290,12 @@ class MMOVaultStore {
           }
           return { synced: true, sheetUrl: res.data.url || cur.sheets[category].url };
         }
+        console.warn(`[MMOVault] Apps Script sync returned non-ok (${category}):`, res.data);
       } catch (err: any) {
         console.warn(`[MMOVault] Apps Script sync failed (${category}):`, err?.message);
       }
+    } else {
+      console.warn(`[MMOVault] No APPS_SCRIPT_WEBHOOK_URL configured for ${category}`);
     }
 
     // Priority 2: Direct Google Sheets API v4 (if Google OAuth ya29... token is present)

@@ -248,19 +248,33 @@ async function tryYtDlpDownload(url: string, outPath: string): Promise<{ ok: boo
   ];
 
   let lastErr = '';
-  const proxyUrl = getYouTubeProxyUrl();
+  const isYouTube = /(youtube\.com|youtu\.be)/i.test(url);
+  const proxyUrl = isYouTube ? getYouTubeProxyUrl() : '';
+  const isProxyError = (msg: string) => /402|Payment Required|ProxyError|Tunnel connection failed|407/i.test(msg);
+
   for (const attempt of attempts) {
-    const args = [...attempt.args];
-    if (proxyUrl) args.push('--proxy', proxyUrl);
-    if (attempt.useCookies && cookiePath) args.push('--cookies', cookiePath);
-    args.push('-o', outPath, url);
-    try {
-      await execFileAsync(bin, args, { timeout: 300000, maxBuffer: 20 * 1024 * 1024 });
-      if (fs.existsSync(outPath) && fs.statSync(outPath).size > 10_000) {
-        return { ok: true };
+    const baseArgs = [...attempt.args];
+    if (attempt.useCookies && cookiePath) baseArgs.push('--cookies', cookiePath);
+
+    // For YouTube with proxy configured, try proxy first then fall back directly if proxy fails (e.g. 402 bandwidth exhausted)
+    const proxyTries = proxyUrl ? [proxyUrl, ''] : [''];
+    for (const activeProxy of proxyTries) {
+      const args = [...baseArgs];
+      if (activeProxy) args.push('--proxy', activeProxy);
+      args.push('-o', outPath, url);
+      try {
+        await execFileAsync(bin, args, { timeout: 300000, maxBuffer: 20 * 1024 * 1024 });
+        if (fs.existsSync(outPath) && fs.statSync(outPath).size > 10_000) {
+          return { ok: true };
+        }
+      } catch (err: any) {
+        lastErr = String(err?.stderr || err?.message || '').trim().slice(0, 260);
+        if (activeProxy && isProxyError(lastErr)) {
+          console.warn(`[yt-dlp] Proxy failed (${lastErr.slice(0, 100)}), retrying directly without proxy...`);
+          continue;
+        }
+        break;
       }
-    } catch (err: any) {
-      lastErr = String(err?.stderr || err?.message || '').trim().slice(0, 260);
     }
   }
 
@@ -508,30 +522,64 @@ async function downloadViaYouTubeInnertubeIos(url: string, outPath: string): Pro
   if (!videoId) return { ok: false, error: 'Invalid YouTube video ID' };
 
   const ua = 'com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)';
-  const proxyUrl = getYouTubeProxyUrl();
-  const proxyOpt = buildAxiosProxyOption(proxyUrl);
+  let proxyUrl = getYouTubeProxyUrl();
+  let proxyOpt = buildAxiosProxyOption(proxyUrl);
+  const isProxyError = (msg: string) => /402|Payment Required|ProxyError|Tunnel connection failed|407/i.test(msg);
   try {
-    const r = await axios.post(
-      'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
-      {
-        videoId,
-        context: {
-          client: {
-            clientName: 'IOS',
-            clientVersion: '20.10.4',
-            deviceMake: 'Apple',
-            deviceModel: 'iPhone16,2',
-            osName: 'iPhone',
-            osVersion: '18.3.2.22D82',
-            hl: 'en',
-            gl: 'US',
+    let r: any;
+    try {
+      r = await axios.post(
+        'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
+        {
+          videoId,
+          context: {
+            client: {
+              clientName: 'IOS',
+              clientVersion: '20.10.4',
+              deviceMake: 'Apple',
+              deviceModel: 'iPhone16,2',
+              osName: 'iPhone',
+              osVersion: '18.3.2.22D82',
+              hl: 'en',
+              gl: 'US',
+            },
           },
+          contentCheckOk: true,
+          racyCheckOk: true,
         },
-        contentCheckOk: true,
-        racyCheckOk: true,
-      },
-      { headers: { 'User-Agent': ua, 'Content-Type': 'application/json' }, timeout: 15000, ...(proxyOpt ? { proxy: proxyOpt } : {}) }
-    );
+        { headers: { 'User-Agent': ua, 'Content-Type': 'application/json' }, timeout: 15000, ...(proxyOpt ? { proxy: proxyOpt } : {}) }
+      );
+    } catch (reqErr: any) {
+      const msg = String(reqErr?.message || '');
+      if (proxyUrl && isProxyError(msg)) {
+        console.warn(`[Innertube iOS] Proxy failed (${msg}), retrying directly without proxy...`);
+        proxyUrl = '';
+        proxyOpt = undefined;
+        r = await axios.post(
+          'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
+          {
+            videoId,
+            context: {
+              client: {
+                clientName: 'IOS',
+                clientVersion: '20.10.4',
+                deviceMake: 'Apple',
+                deviceModel: 'iPhone16,2',
+                osName: 'iPhone',
+                osVersion: '18.3.2.22D82',
+                hl: 'en',
+                gl: 'US',
+              },
+            },
+            contentCheckOk: true,
+            racyCheckOk: true,
+          },
+          { headers: { 'User-Agent': ua, 'Content-Type': 'application/json' }, timeout: 15000 }
+        );
+      } else {
+        throw reqErr;
+      }
+    }
     const status = String(r.data?.playabilityStatus?.status || '');
     const title = String(r.data?.videoDetails?.title || 'Video YouTube').trim();
     if (status !== 'OK') {
