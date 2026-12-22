@@ -797,6 +797,15 @@ class SocialPublishScheduler {
       }
 
       if (!uploadUrl) {
+        if (/spam_risk_too_many_pending_share/i.test(lastInitErr)) {
+          const accLabel = tkKey === 'catnai' ? 'Loài mèo (@CatnAI_bot)' : 'Tiểu Vinh review (@ChinaVideo_bot)';
+          return {
+            ok: false,
+            error:
+              `TikTok ${accLabel} đang đầy Hộp thư bản nháp Sandbox (giới hạn spam_risk_too_many_pending_share của TikTok API — không có API tự xóa). ` +
+              `Mở app TikTok → Hộp thư → xóa/đăng bớt bản nháp cũ, hoặc chờ 24h / chờ TikTok duyệt Production (7721422606443808776 đang In review).`,
+          };
+        }
         return { ok: false, error: lastInitErr || 'TikTok API không trả về upload_url' };
       }
 
