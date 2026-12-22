@@ -38,11 +38,18 @@ export function createServer() {
   // Root & Health check endpoints (for HuggingFace Spaces port 7860, Render, Railway, UptimeRobot)
   app.get('/', (req, res) => {
     res.status(200).send(
-      '<!doctype html><html><head><meta charset="utf-8"><title>ChinaVideo Studio (@ChinaVideo_bot)</title></head>' +
-        '<body style="font-family:sans-serif;background:#0f172a;color:#e2e8f0;padding:32px;">' +
-        '<h2>🎬 ChinaVideo Studio (@ChinaVideo_bot) — 24/7 Cloud Online</h2>' +
-        '<p>Status: <b>OK</b> | Health: <a href="/health" style="color:#38bdf8">/health</a></p>' +
-        '</body></html>'
+      '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
+        '<title>ChinaVideo Studio</title></head>' +
+        '<body style="font-family:system-ui,-apple-system,sans-serif;background:#0f172a;color:#e2e8f0;margin:0;padding:48px 24px;">' +
+        '<main style="max-width:720px;margin:0 auto;">' +
+        '<h1 style="margin:0 0 12px;">ChinaVideo Studio</h1>' +
+        '<p style="color:#cbd5e1;line-height:1.6;">Personal video management tool to upload, process, and schedule videos to authorized social media accounts (TikTok, YouTube, and Facebook).</p>' +
+        '<p style="margin-top:20px;">Status: <b style="color:#4ade80;">Online</b> | <a href="/health" style="color:#38bdf8;">Health Check</a></p>' +
+        '<footer style="margin-top:40px;padding-top:20px;border-top:1px solid #334155;font-size:15px;">' +
+        '<a href="/privacy" style="color:#38bdf8;margin-right:24px;text-decoration:underline;">Privacy Policy</a>' +
+        '<a href="/terms" style="color:#38bdf8;text-decoration:underline;">Terms of Service</a>' +
+        '</footer>' +
+        '</main></body></html>'
     );
   });
 
