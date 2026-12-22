@@ -1345,10 +1345,10 @@ class AntigravityBotEngine {
           ? new Date(q.jobs[0].scheduledAt).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })
           : 'ngay bây giờ';
         await reply(
-          `📥 **ĐÃ THÊM ${allUrls.length} LINK VÀO HÀNG ĐỢI GOOGLE SHEET (Loài mèo gắn link)**\n` +
+          `📥 **ĐÃ THÊM ${allUrls.length} LINK VÀO TAB \`HangCho_ConMeo\` (Loài mèo gắn link)**\n` +
             `• Cơ chế tiết kiệm: **KHÔNG tải trước** — đến giờ mới tải đúng video đó, đăng xong tự xóa khỏi Sheet & dọn file tạm!\n` +
             `• Link mới tự xếp **sau** các link cũ (cách nhau **1 tiếng / 1 bài**)\n` +
-            `• Kênh đăng: ✅ Facebook **Loài mèo gắn link**${hasCatTikTok ? ' + ✅ TikTok Con mèo' : ''}\n` +
+            `• Kênh đăng: ✅ Facebook **Loài mèo gắn link (1282948524895927)**${hasCatTikTok ? ' + ✅ TikTok Con mèo' : ''}\n` +
             `• Bài tiếp theo bắt đầu lúc: **${firstTime}**`
         );
         return;
@@ -2342,6 +2342,9 @@ class AntigravityBotEngine {
             platforms: targetPlatforms,
             intervalHours: b.intervalHours,
             startNow: true,
+            targetFacebookPageId: '1357489464122442',
+            targetFacebookPageName: 'Tiểu Vinh review',
+            targetTikTokKey: 'tieuvinh',
             lazyEditOptions: isOrig
               ? { mode: 'original' }
               : {
@@ -2357,7 +2360,7 @@ class AntigravityBotEngine {
             ? new Date(q.jobs[0].scheduledAt).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })
             : 'ngay bây giờ';
           await reply(
-            `📥 **ĐÃ XẾP ${b.urls.length} LINK VÀO HÀNG ĐỢI GOOGLE SHEET (${isOrig ? 'GỐC' : 'ĐÃ CHỈNH'})**\n` +
+            `📥 **ĐÃ XẾP ${b.urls.length} LINK VÀO TAB \`HangCho_ChineseVideo\` (Tiểu Vinh review • ${isOrig ? 'GỐC' : 'ĐÃ CHỈNH'})**\n` +
               `• Kênh đăng: **${targetShort}** | Cách nhau: **${b.intervalHours} tiếng / 1 bài**\n` +
               `• Cơ chế tiết kiệm: **KHÔNG tải trước** — link mới tự nằm sau link cũ, đến giờ mới tải 1 video, đăng xong tự xóa khỏi Sheet & dọn file tạm!\n` +
               `• Bài đầu tiên trong lượt này đăng lúc: **${firstTime}**`

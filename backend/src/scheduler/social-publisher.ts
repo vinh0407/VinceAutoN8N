@@ -328,15 +328,19 @@ class SocialPublishScheduler {
   }): { jobs: IScheduledVideoPost[]; count: number } {
     const list = this.readAll();
     const intervalMs = Math.max(0.5, options.intervalHours || 1) * 60 * 60 * 1000;
-    const isCatnAi = options.targetTikTokKey === 'catnai' || /loài mèo/i.test(options.targetFacebookPageName || '');
+    const isCatnAiTarget = (t: {
+      targetTikTokKey?: string;
+      targetFacebookPageId?: string;
+      targetFacebookPageName?: string;
+    }) =>
+      t.targetTikTokKey === 'catnai' ||
+      String(t.targetFacebookPageId || '').trim() === '1282948524895927' ||
+      /loài mèo/i.test(t.targetFacebookPageName || '');
+    const isCatnAi = isCatnAiTarget(options);
 
     // Deduplicate: skip URLs that are already pending for this same bot!
     const existingForBot = list.filter(
-      (j) =>
-        j.status === 'scheduled' &&
-        (isCatnAi
-          ? j.targetTikTokKey === 'catnai' || /loài mèo/i.test(j.targetFacebookPageName || '')
-          : !(j.targetTikTokKey === 'catnai' || /loài mèo/i.test(j.targetFacebookPageName || '')))
+      (j) => j.status === 'scheduled' && (isCatnAi ? isCatnAiTarget(j) : !isCatnAiTarget(j))
     );
     const existingUrls = new Set(existingForBot.map((j) => (j.sourceUrl || '').trim()));
     const freshUrls = Array.from(new Set(options.urls.map((u) => u.trim()).filter(Boolean))).filter(
@@ -454,7 +458,10 @@ class SocialPublishScheduler {
     const targetPageId =
       customPageId ||
       String(creds.FACEBOOK_TIEU_VINH_PAGE_ID || process.env.FACEBOOK_TIEU_VINH_PAGE_ID || '1357489464122442').trim();
-    const isCatnAiPage = customPageId === '1282948524895927' || /loài mèo gắn link/i.test(job.targetFacebookPageName || '');
+    const isCatnAiPage =
+      job.targetTikTokKey === 'catnai' ||
+      customPageId === '1282948524895927' ||
+      /loài mèo/i.test(job.targetFacebookPageName || '');
     const pageAcc = isCatnAiPage
       ? globalAccountsStore.findByPlatformAndIdentifier('facebook', '1282948524895927') ||
         globalAccountsStore.findByPlatformAndIdentifier('facebook', 'loài mèo')
