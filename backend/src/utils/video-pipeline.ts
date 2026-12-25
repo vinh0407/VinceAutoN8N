@@ -1059,27 +1059,70 @@ export async function translateAndCleanCaption(rawCaption: string, brandName = '
     return '';
   }
   const isCatBrand = /loài mèo/i.test(brandName);
-  if (detectVietnameseLanguage(clean)) {
-    return isCatBrand ? clean : replaceAudioBrandSignature(clean);
+  const sanitizeBrand = (text: string) => (isCatBrand ? text : replaceAudioBrandSignature(text));
+
+  // Step 1: Build faithful Vietnamese base text (use Google Translate if not Vietnamese)
+  let baseText = sanitizeBrand(clean);
+  if (!detectVietnameseLanguage(clean)) {
+    try {
+      const gtUrl =
+        'https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=vi&dt=t&q=' +
+        encodeURIComponent(clean.slice(0, 400));
+      const res = await axios.get(gtUrl, { timeout: 8000 });
+      const segs: any[] = Array.isArray(res.data?.[0]) ? res.data[0] : [];
+      const translated = segs
+        .map((item) => (Array.isArray(item) ? String(item[0] || '') : ''))
+        .join('')
+        .trim();
+      if (translated && translated.length >= 2) {
+        baseText = sanitizeBrand(translated);
+      }
+    } catch {
+      // keep clean original as baseText
+    }
   }
-  // Use deterministic Google Translate first so captions are 100% faithful (ZERO LLM hallucinations!)
+
+  // Step 2: AI rewrites an engaging Vietnamese caption STRICTLY grounded in the original post caption
   try {
-    const gtUrl =
-      'https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=vi&dt=t&q=' +
-      encodeURIComponent(clean.slice(0, 400));
-    const res = await axios.get(gtUrl, { timeout: 8000 });
-    const segs: any[] = Array.isArray(res.data?.[0]) ? res.data[0] : [];
-    const translated = segs
-      .map((item) => (Array.isArray(item) ? String(item[0] || '') : ''))
-      .join('')
-      .trim();
-    if (translated && translated.length >= 2) {
-      return isCatBrand ? translated : replaceAudioBrandSignature(translated);
+    const aiRes = await globalAIRouter.routeAndExecute(
+      [
+        {
+          role: 'system',
+          content:
+            `Bạn là biên tập viên mạng xã hội viết caption ngắn gọn, tự nhiên bằng tiếng Việt cho kênh "${brandName}". ` +
+            `QUY TẮC BẮT BUỘC:\n` +
+            `1. Chỉ viết lại DỰA TRÊN ĐÚNG nội dung caption gốc được cung cấp. TUYỆT ĐỐI KHÔNG tự bịa thêm tên sản phẩm, xe cộ, nhân vật, giá tiền hay tình tiết không có trong caption gốc.\n` +
+            `2. Độ dài: 1–2 câu ngắn gọn, cuốn hút, tối đa 180 ký tự.\n` +
+            `3. KHÔNG thêm hashtag (#...), KHÔNG dùng dấu ngoặc kép, KHÔNG giải thích, KHÔNG mở đầu kiểu "Caption:".\n` +
+            (isCatBrand
+              ? `4. Giữ giọng văn vui vẻ, dễ thương phù hợp kênh video mèo.`
+              : `4. Nếu caption gốc có tên kênh/audio/người review cũ (vd: Xuân Xuân Audio, Cuốn Audio, An An review...), đổi thành "${brandName}".`),
+        },
+        {
+          role: 'user',
+          content: `Caption gốc của bài viết:\n${clean.slice(0, 500)}\n\nBản dịch tham khảo:\n${baseText.slice(0, 500)}`,
+        },
+      ],
+      'auto',
+      'agy',
+      { temperature: 0.3, timeoutMs: 10000 }
+    );
+    const rewritten = sanitizeBrand(
+      String(aiRes?.text || '')
+        .replace(/^(caption|tiêu đề|nội dung)\s*:\s*/i, '')
+        .replace(/#[\p{L}\p{N}_]+/gu, '')
+        .replace(/^["'“”]+|["'“”]+$/g, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+    );
+    if (rewritten.length >= 5 && rewritten.length <= 260 && !isGenericPlaceholderTitle(rewritten)) {
+      return rewritten;
     }
   } catch {
-    // Fall back to original caption verbatim (never invent a fake caption with an LLM!)
+    // AI unavailable or timed out -> safely fall back to faithful translated original caption
   }
-  return isCatBrand ? clean : replaceAudioBrandSignature(clean);
+
+  return baseText;
 }
 
 export function sanitizeVietnameseCredits(text: string, brandName = 'Vinh Vinh Audio'): { cleaned: string; replacedCount: number } {
