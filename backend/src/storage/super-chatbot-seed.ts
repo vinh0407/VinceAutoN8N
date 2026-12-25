@@ -124,9 +124,9 @@ export function createChinaVideoProject(): IProject {
   const now = new Date().toISOString();
   return {
     id: CHINA_VIDEO_PROJECT_ID,
-    name: '🎬 Dự án ChinaVideo & Affiliate Studio (@ChinaVideo_bot)',
+    name: '🎬 Dự án ChinaVideo & Affiliate Studio (@chinavietsub_bot)',
     description:
-      'Dự án độc lập cho @ChinaVideo_bot: Gửi link Aff lưu Google Sheet + Tải video không logo (YT/FB/Douyin/TikTok/phimai.upco.vn) -> Tách âm thanh -> Whisper STT -> Dịch/Sửa -> Lồng tiếng Việt (KorvaTTS / VieNeu-TTS) -> Cắt clip thông minh (PySceneDetect) + Vietsub (Dọc 9:16 / Ngang 16:9). Không lưu lịch sử hội thoại.',
+      'Dự án độc lập cho @chinavietsub_bot: Gửi link Aff lưu Google Sheet + Tải video không logo (YT/FB/Douyin/TikTok/phimai.upco.vn) -> Tách âm thanh -> Whisper STT -> Dịch/Sửa -> Lồng tiếng Việt (KorvaTTS / VieNeu-TTS) -> Cắt clip thông minh (PySceneDetect) + Vietsub (Dọc 9:16 / Ngang 16:9). Không lưu lịch sử hội thoại.',
     color: '#f97316',
     createdAt: now,
     updatedAt: now,
@@ -139,13 +139,13 @@ export function createAffVideoProductionWorkflow(): IWorkflow {
     id: VIDEO_AFF_WORKFLOW_ID,
     name: '🎬 ChinaVideo: Gửi Link Aff & Sản Xuất Video Đa Nền Tảng (Không Logo • Vietsub • Lồng Tiếng)',
     description:
-      'Workflow độc lập cho @ChinaVideo_bot (không lưu lịch sử chat): (1) Nút "Gửi link aff" -> Lưu Google Sheet (01_Kho_Link_Shopee_Affiliate); (2) Nút "Link video" (YT / FB / Douyin / TikTok / phimai.upco.vn không logo) -> Tải -> Tách âm thanh -> Whisper STT -> Sửa văn bản -> Lồng tiếng Việt (KorvaTTS / VieNeu-TTS) -> Cắt clip (PySceneDetect) + Vietsub -> Xuất Ngang 16:9 / Dọc 9:16.',
+      'Workflow độc lập cho @chinavietsub_bot (không lưu lịch sử chat): (1) Nút "Gửi link aff" -> Lưu Google Sheet (01_Kho_Link_Shopee_Affiliate); (2) Nút "Link video" (YT / FB / Douyin / TikTok / phimai.upco.vn không logo) -> Tải -> Tách âm thanh -> Whisper STT -> Sửa văn bản -> Lồng tiếng Việt (KorvaTTS / VieNeu-TTS) -> Cắt clip (PySceneDetect) + Vietsub -> Xuất Ngang 16:9 / Dọc 9:16.',
     projectId: CHINA_VIDEO_PROJECT_ID,
     active: true,
     nodes: [
       {
         id: 'vp_1_trigger',
-        name: 'Telegram Bot @ChinaVideo_bot (Menu: Gửi link aff | Link video)',
+        name: 'Telegram Bot @chinavietsub_bot (Menu: Gửi link aff | Link video)',
         type: 'trigger.appEvent',
         position: [60, 260],
         parameters: {
@@ -245,7 +245,7 @@ return { ...$json, branch: 'video', videoUrl: url, watermarkFree: true };`,
       },
       {
         id: 'vp_8b_export',
-        name: '📤 Xuất Video (YT/FB/Douyin/TikTok • Ngang 16:9 / Dọc 9:16) → @ChinaVideo_bot',
+        name: '📤 Xuất Video (YT/FB/Douyin/TikTok • Ngang 16:9 / Dọc 9:16) → @chinavietsub_bot',
         type: 'vince.telegram',
         position: [2240, 260],
         parameters: {

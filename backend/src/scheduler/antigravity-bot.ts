@@ -753,7 +753,7 @@ class AntigravityBotEngine {
       globalWorkflowStore.getCredentials()?.CATNAI_BOT_TOKEN || process.env.CATNAI_BOT_TOKEN || ''
     ).trim();
     const isChinaVideoBot =
-      botToken.startsWith('9233303310:') || (Boolean(chinaVideoToken) && botToken === chinaVideoToken);
+      botToken.startsWith('8971292781:') || (Boolean(chinaVideoToken) && botToken === chinaVideoToken);
     const isAffMeoBot =
       botToken.startsWith('9116580784:') || (Boolean(affMeoToken) && botToken === affMeoToken);
     const isCatnAiBot =
@@ -849,7 +849,7 @@ class AntigravityBotEngine {
         const publishedCount = globalSocialPublisher.readAll().filter((p) => p.status === 'published' || p.status === 'notified').length;
         await reply(
           `🛒 **KHO LINK AFF & BÀI VIẾT (@Aff_meo_bot)**\n` +
-            `• Kho link Aff hiện có: **${totalLinks} link** (tự đồng bộ sang Google Sheet & dùng chung cho @ChinaVideo_bot)\n` +
+            `• Kho link Aff hiện có: **${totalLinks} link** (tự đồng bộ sang Google Sheet & dùng chung cho @chinavietsub_bot)\n` +
             `• Bài viết/Video đã đăng: **${publishedCount} bài**\n` +
             `• Gửi trực tiếp **1 hoặc nhiều link Shopee/Aff** hoặc **file .CSV/.TXT** vào đây để lưu ngay!`,
           [
@@ -877,7 +877,7 @@ class AntigravityBotEngine {
         const driveCfg = getChinaVideoDriveConfig();
         const cmtCfg = globalAutoCommentStore.read();
         await reply(
-          `🎬 **VIDEO & PODCAST STUDIO (@ChinaVideo_bot)**\n` +
+          `🎬 **VIDEO & PODCAST STUDIO (@chinavietsub_bot)**\n` +
             `• **Gửi Link** (YouTube / TikTok / Facebook / Douyin / phimai.upco.vn) HOẶC **Gửi File Video** trực tiếp vào đây!\n` +
             `• Có thể **🚀 ĐĂNG NGAY** (giữ video & âm thanh gốc, tự dịch caption + xóa credit cũ) hoặc chọn **Chỉnh sửa / Tách âm Podcast**.\n` +
             `• Auto CMT: ${cmtCfg.randomAffLinkEnabled ? '🎲 Link Random BẬT' : '⬜ Link tuần tự'} • Auto Reply: ${cmtCfg.autoReplyEnabled ? '🤖 BẬT' : '⬜ TẮT'} • Mã QR: ${hasQr ? '✅' : '⬜'}`,
@@ -1354,7 +1354,7 @@ class AntigravityBotEngine {
         return;
       }
 
-      // @ChinaVideo_bot: save link(s) immediately & show interactive Settings Board WITHOUT downloading first!
+      // @chinavietsub_bot: save link(s) immediately & show interactive Settings Board WITHOUT downloading first!
       const batchState: IBatchVideoState = {
         urls: allUrls,
         intervalHours: 1,
@@ -3403,7 +3403,7 @@ class AntigravityBotEngine {
       return false;
     }
 
-    // 3a. Direct Video File Upload (Cơ chế 2: Gửi trực tiếp File Video vào @ChinaVideo_bot)
+    // 3a. Direct Video File Upload (Cơ chế 2: Gửi trực tiếp File Video vào @chinavietsub_bot)
     if (payload.videoFileId) {
       await reply('⏳ Đang tải file video trực tiếp từ Telegram để đưa vào quy trình xử lý...');
       const file = await this.downloadTelegramFile(botToken, payload.videoFileId);
@@ -3437,7 +3437,7 @@ class AntigravityBotEngine {
       return true;
     }
 
-    // 3b. Multimodal Photo: QR Donate Setup (for @ChinaVideo_bot) OR Image Editing / PaddleOCR
+    // 3b. Multimodal Photo: QR Donate Setup (for @chinavietsub_bot) OR Image Editing / PaddleOCR
     if (payload.photoFileId) {
       const pendingQr = this.pendingInput.get(chatKey);
       if (isChinaVideoBot || (pendingQr && pendingQr.type === 'qr_upload' && pendingQr.expiresAt > Date.now())) {
@@ -3631,7 +3631,7 @@ class AntigravityBotEngine {
         void globalCloudBackup.push();
         await reply(
           '✅ Đã nạp **Cookie YouTube** thành công & lưu mã hóa lên Cloud!\n' +
-            'Từ giờ `@ChinaVideo_bot` có thể tải video YouTube 24/7 trên Render kể cả khi tắt máy. Hãy gửi link YouTube test ngay nhé!'
+            'Từ giờ `@chinavietsub_bot` có thể tải video YouTube 24/7 trên Render kể cả khi tắt máy. Hãy gửi link YouTube test ngay nhé!'
         );
         return true;
       }

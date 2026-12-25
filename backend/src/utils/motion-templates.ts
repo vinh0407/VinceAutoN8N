@@ -19,7 +19,7 @@ export interface IMotionRenderSpec {
 
 /**
  * Generates ready-to-render Remotion composition metadata + HyperFrames HTML/CSS motion graphics
- * overlay for ChinaVideo (@ChinaVideo_bot) — completing the 5/5 video editing stack:
+ * overlay for ChinaVideo (@chinavietsub_bot) — completing the 5/5 video editing stack:
  *   yt-dlp (download) + Whisper (subtitles) + FFmpeg (cut/export) + Remotion (compose) + HyperFrames (motion graphics)
  */
 export function generateChinaVideoMotionAssets(opts: {

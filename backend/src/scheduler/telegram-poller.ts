@@ -356,7 +356,7 @@ export class TelegramPollingManager {
         (catnAiToken && effectiveBotToken === catnAiToken) ||
         effectiveBotToken.startsWith('9037152052:') ||
         effectiveBotToken.startsWith('9058410602:') ||
-        effectiveBotToken.startsWith('9233303310:') ||
+        effectiveBotToken.startsWith('8971292781:') ||
         effectiveBotToken.startsWith('9116580784:') ||
         effectiveBotToken.startsWith('8280330775:') ||
         payload.callbackData.startsWith('ag:'));

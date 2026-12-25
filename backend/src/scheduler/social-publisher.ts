@@ -707,7 +707,7 @@ class SocialPublishScheduler {
       return {
         ok: false,
         notConfigured: true,
-        error: `Chưa kết nối tài khoản TikTok cho ${tkKey === 'catnai' ? 'Loài mèo gắn link (@CatnAI_bot)' : 'Tiểu Vinh review (@ChinaVideo_bot)'} (bấm https://vinceauto-backend.onrender.com${authHint})`,
+        error: `Chưa kết nối tài khoản TikTok cho ${tkKey === 'catnai' ? 'Loài mèo gắn link (@CatnAI_bot)' : 'Tiểu Vinh review (@chinavietsub_bot)'} (bấm https://vinceauto-backend.onrender.com${authHint})`,
       };
     }
     if (!job.videoPath || !fs.existsSync(job.videoPath)) {
@@ -798,7 +798,7 @@ class SocialPublishScheduler {
 
       if (!uploadUrl) {
         if (/spam_risk_too_many_pending_share/i.test(lastInitErr)) {
-          const accLabel = tkKey === 'catnai' ? 'Loài mèo (@CatnAI_bot)' : 'Tiểu Vinh review (@ChinaVideo_bot)';
+          const accLabel = tkKey === 'catnai' ? 'Loài mèo (@CatnAI_bot)' : 'Tiểu Vinh review (@chinavietsub_bot)';
           return {
             ok: false,
             error:

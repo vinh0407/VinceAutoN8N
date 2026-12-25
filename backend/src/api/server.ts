@@ -138,7 +138,7 @@ export function createServer() {
     const creds = globalWorkflowStore.getCredentials() || {};
     const clientId = String(creds.YOUTUBE_CLIENT_ID || process.env.YOUTUBE_CLIENT_ID || '').trim();
     if (!clientId) {
-      res.status(400).send('Chưa có YOUTUBE_CLIENT_ID. Hãy mở @ChinaVideo_bot → Cài API YouTube / TikTok và dán CLIENT_ID | CLIENT_SECRET trước.');
+      res.status(400).send('Chưa có YOUTUBE_CLIENT_ID. Hãy mở @chinavietsub_bot → Cài API YouTube / TikTok và dán CLIENT_ID | CLIENT_SECRET trước.');
       return;
     }
     const redirectUri = `${getPublicBaseUrl(req)}/auth/youtube/callback`;
@@ -189,7 +189,7 @@ export function createServer() {
         '<!doctype html><html><head><meta charset="utf-8"><title>YouTube API Connected</title></head>' +
           '<body style="font-family:sans-serif;background:#0f172a;color:#e2e8f0;padding:32px;text-align:center;">' +
           '<h2>✅ ĐÃ KẾT NỐI YOUTUBE DATA API v3 THÀNH CÔNG!</h2>' +
-          '<p>Refresh Token đã được tự động lưu lên Cloud Backup 24/7. Bạn có thể đóng trang này và quay lại <b>@ChinaVideo_bot</b> để bấm <b>🚀 ĐĂNG NGAY</b> lên YouTube!</p>' +
+          '<p>Refresh Token đã được tự động lưu lên Cloud Backup 24/7. Bạn có thể đóng trang này và quay lại <b>@chinavietsub_bot</b> để bấm <b>🚀 ĐĂNG NGAY</b> lên YouTube!</p>' +
           '</body></html>'
       );
     } catch (err: any) {
@@ -202,7 +202,7 @@ export function createServer() {
     const creds = globalWorkflowStore.getCredentials() || {};
     const clientKey = String(creds.TIKTOK_CLIENT_KEY || process.env.TIKTOK_CLIENT_KEY || '').trim();
     if (!clientKey) {
-      res.status(400).send('Chưa có TIKTOK_CLIENT_KEY. Hãy mở @ChinaVideo_bot → Cài API YouTube / TikTok và dán CLIENT_KEY | CLIENT_SECRET trước.');
+      res.status(400).send('Chưa có TIKTOK_CLIENT_KEY. Hãy mở @chinavietsub_bot → Cài API YouTube / TikTok và dán CLIENT_KEY | CLIENT_SECRET trước.');
       return;
     }
     const botTag = String(req.query.bot || '').toLowerCase() === 'catnai' ? 'catnai' : 'tieuvinh';
@@ -264,7 +264,7 @@ export function createServer() {
         if (refreshToken) process.env.TIKTOK_REFRESH_TOKEN = refreshToken;
       }
       await globalCloudBackup.push();
-      const label = isCatnAi ? '@CatnAI_bot (Loài mèo gắn link)' : '@ChinaVideo_bot (Tiểu Vinh review)';
+      const label = isCatnAi ? '@CatnAI_bot (Loài mèo gắn link)' : '@chinavietsub_bot (Tiểu Vinh review)';
       res.status(200).send(
         '<!doctype html><html><head><meta charset="utf-8"><title>TikTok API Connected</title></head>' +
           '<body style="font-family:sans-serif;background:#0f172a;color:#e2e8f0;padding:32px;text-align:center;">' +
