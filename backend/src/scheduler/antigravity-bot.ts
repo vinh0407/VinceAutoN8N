@@ -72,6 +72,7 @@ interface IAntigravityStoreData {
   activeRepoByChat: Record<string, string>;
   activeModelByChat?: Record<string, { providerId: string; model: string }>;
   activeVideoModelByChat?: Record<string, AIVideoModelId>;
+  activeAntigravityModelByChat?: Record<string, string>;
   preferredTitleByChat?: Record<string, string>;
   memoryByChat?: Record<string, IMemoryItem[]>;
   sessions: IAntigravitySession[];
@@ -148,11 +149,12 @@ const GOOGLE_WHISK_URL = `https://accounts.google.com/AccountChooser?Email=${enc
 
 export interface IStudioJob {
   id: string;
-  kind: 'gemini_image' | 'flow_video';
+  kind: 'gemini_image' | 'flow_video' | 'pc_screenshot' | 'agy_prompt' | 'agy_switch_model';
   chatId: string;
   prompt: string;
   rawIdea: string;
   email: string;
+  model?: string;
   status: 'queued' | 'processing' | 'completed' | 'failed';
   createdAt: string;
   updatedAt: string;
@@ -204,7 +206,7 @@ export interface IBatchVideoState {
 class AntigravityBotEngine {
   private pendingInput = new Map<
     string,
-    { type: 'editcode' | 'createfile' | 'set_title' | 'studio_image' | 'studio_video' | 'aff_link' | 'video_link' | 'vp_manual_edit' | 'qr_upload' | 'vp_custom_minutes' | 'cfg_proxy' | 'cfg_yt_api' | 'cfg_tt_api' | 'cmt_add' | 'cmt_reply_rule'; expiresAt: number }
+    { type: 'editcode' | 'createfile' | 'set_title' | 'studio_image' | 'studio_video' | 'agy_prompt' | 'aff_link' | 'video_link' | 'vp_manual_edit' | 'qr_upload' | 'vp_custom_minutes' | 'cfg_proxy' | 'cfg_yt_api' | 'cfg_tt_api' | 'cmt_add' | 'cmt_reply_rule'; expiresAt: number }
   >();
   private videoPipelineByChat = new Map<string, IVideoPipelineState>();
   private batchVideoByChat = new Map<string, IBatchVideoState>();
@@ -227,7 +229,7 @@ class AntigravityBotEngine {
     };
   }
 
-  enqueueStudioJob(kind: IStudioJob['kind'], chatId: string, prompt: string, rawIdea: string): IStudioJob {
+  enqueueStudioJob(kind: IStudioJob['kind'], chatId: string, prompt: string, rawIdea: string, model?: string): IStudioJob {
     const now = new Date().toISOString();
     const job: IStudioJob = {
       id: `st_${uuidv4().slice(0, 8)}`,
@@ -236,6 +238,7 @@ class AntigravityBotEngine {
       prompt: prompt.slice(0, 1200),
       rawIdea: rawIdea.slice(0, 400),
       email: GOOGLE_PRIMARY_EMAIL,
+      ...(model ? { model } : {}),
       status: 'queued',
       createdAt: now,
       updatedAt: now,
@@ -295,12 +298,13 @@ class AntigravityBotEngine {
         activeRepoByChat: parsed.activeRepoByChat || {},
         activeModelByChat: parsed.activeModelByChat || {},
         activeVideoModelByChat: parsed.activeVideoModelByChat || {},
+        activeAntigravityModelByChat: parsed.activeAntigravityModelByChat || {},
         preferredTitleByChat: parsed.preferredTitleByChat || {},
         memoryByChat: parsed.memoryByChat || {},
         sessions: Array.isArray(parsed.sessions) ? parsed.sessions : [],
       };
     } catch {
-      return { activeSessionByChat: {}, activeRepoByChat: {}, activeModelByChat: {}, preferredTitleByChat: {}, memoryByChat: {}, sessions: [] };
+      return { activeSessionByChat: {}, activeRepoByChat: {}, activeModelByChat: {}, activeAntigravityModelByChat: {}, preferredTitleByChat: {}, memoryByChat: {}, sessions: [] };
     }
   }
 
@@ -900,13 +904,24 @@ class AntigravityBotEngine {
       const { data, session } = this.getOrCreateSession(chatKey);
       const title = this.getHonorific(data, chatKey);
       const llm = this.resolveSelectedLLM(chatKey);
+      const agyModel = data.activeAntigravityModelByChat?.[chatKey] || 'pro';
+      const bridgeOnline = this.isStudioBridgeOnline();
       await reply(
         `🤖 Trợ lý Vince — Xin chào ${title}!\n` +
           `• Xưng hô: em – ${title}\n` +
           `• AI: ${llm.providerLabel}\n` +
+          `• Cầu nối PC Antigravity: ${bridgeOnline ? '🟢 Online' : '⚪ Offline'} | Model AGY: ${agyModel}\n` +
           `• Google AI Pro: ${GOOGLE_PRIMARY_EMAIL}\n` +
           `• Phiên: ${session.title} (${session.messages.length} tin)`,
         [
+          [
+            { text: '📸 Chụp màn hình PC', callback_data: 'ag:pc_screenshot' },
+            { text: '💬 Prompt Antigravity', callback_data: 'ag:agy_prompt' },
+          ],
+          [
+            { text: `🧠 Đổi Model AGY (${agyModel})`, callback_data: 'ag:agy_model_menu' },
+            { text: '💼 Kiếm job hôm nay', callback_data: 'ag:jobs_today:all' },
+          ],
           [
             { text: '🚀 Mở Antigravity', url: ANTIGRAVITY_REMOTE_URL },
             { text: '🎨 Studio Ảnh/Video AI', callback_data: 'ag:studio' },
@@ -921,7 +936,6 @@ class AntigravityBotEngine {
             { text: '🆕 Mới', callback_data: 'ag:newchat' },
           ],
           [
-            { text: '💼 Kiếm job hôm nay', callback_data: 'ag:jobs_today:all' },
             { text: `🏷️ Đổi xưng hô (${title})`, callback_data: 'ag:title_menu' },
           ],
         ]
@@ -1858,6 +1872,64 @@ class AntigravityBotEngine {
       const action = parts[1];
       const val = parts.slice(2).join(':');
 
+      if (action === 'pc_screenshot') {
+        const job = this.enqueueStudioJob('pc_screenshot', chatKey, 'capture', 'Chụp màn hình PC');
+        await answerCb('Đã gửi lệnh chụp màn hình!');
+        if (this.isStudioBridgeOnline()) {
+          await reply(`📸 Đang chụp màn hình PC và gửi về đây... (Job \`${job.id}\`)`);
+        } else {
+          await reply(
+            `⚠️ Đã xếp lệnh chụp màn hình (\`${job.id}\`), nhưng **Cầu nối PC đang Offline**.\n` +
+              `Hãy mở \`start-pc-antigravity-bridge.bat\` trên máy tính Windows để bot chụp & gửi ảnh ngay!`
+          );
+        }
+        return true;
+      }
+      if (action === 'agy_prompt') {
+        const agyModel = this.readStore().activeAntigravityModelByChat?.[chatKey] || 'pro';
+        this.pendingInput.set(chatKey, { type: 'agy_prompt', expiresAt: Date.now() + 15 * 60 * 1000 });
+        await answerCb('Nhập prompt gửi Antigravity');
+        await reply(
+          `💬 Nhập nội dung **prompt** bạn muốn gửi vào **Antigravity** (Model đang chọn: **${agyModel}**):\n` +
+            `*(Hoặc dùng nhanh: \`/agy <nội dung prompt>\`)*`
+        );
+        return true;
+      }
+      if (action === 'agy_model_menu') {
+        const cur = this.readStore().activeAntigravityModelByChat?.[chatKey] || 'pro';
+        await answerCb();
+        await reply(
+          `🧠 **Chọn Model Antigravity**\n• Đang dùng: **${cur}**\nChọn model mới bên dưới:`,
+          [
+            [{ text: `${cur === 'flash_lite' ? '✅ ' : ''}⚡ Flash Lite (nhanh, nhẹ)`, callback_data: 'ag:agy_model:flash_lite' }],
+            [{ text: `${cur === 'flash' ? '✅ ' : ''}🚀 Flash (cân bằng)`, callback_data: 'ag:agy_model:flash' }],
+            [{ text: `${cur === 'pro' ? '✅ ' : ''}🧠 Pro (mạnh nhất)`, callback_data: 'ag:agy_model:pro' }],
+            [{ text: '🏠 Menu chính', callback_data: 'ag:menu' }],
+          ]
+        );
+        return true;
+      }
+      if (action === 'agy_model') {
+        const nextModel = ['flash_lite', 'flash', 'pro'].includes(val) ? val : 'pro';
+        const data = this.readStore();
+        data.activeAntigravityModelByChat = data.activeAntigravityModelByChat || {};
+        data.activeAntigravityModelByChat[chatKey] = nextModel;
+        this.writeStore(data);
+        this.enqueueStudioJob('agy_switch_model', chatKey, nextModel, 'Đổi model Antigravity', nextModel);
+        await answerCb(`Đã chuyển Model AGY -> ${nextModel}`);
+        await reply(
+          `✅ Đã đổi Model Antigravity sang **${nextModel}**!` +
+            (this.isStudioBridgeOnline() ? '' : '\n⚠️ Cầu nối PC đang Offline — mở `start-pc-antigravity-bridge.bat` để áp dụng trên PC.'),
+          [
+            [
+              { text: '💬 Gửi prompt Antigravity', callback_data: 'ag:agy_prompt' },
+              { text: '📸 Chụp màn hình PC', callback_data: 'ag:pc_screenshot' },
+            ],
+            [{ text: '🏠 Menu chính', callback_data: 'ag:menu' }],
+          ]
+        );
+        return true;
+      }
       if (action === 'jobs_today') {
         const cat = (['all', 'ai', 'video', 'marketing'].includes(val) ? val : 'all') as RemoteJobCategory;
         const labelMap: Record<RemoteJobCategory, string> = {
@@ -3240,6 +3312,17 @@ class AntigravityBotEngine {
         await runGenerateVideo(raw);
         return true;
       }
+      if (pending.type === 'agy_prompt') {
+        const agyModel = this.readStore().activeAntigravityModelByChat?.[chatKey] || 'pro';
+        const job = this.enqueueStudioJob('agy_prompt', chatKey, raw, raw.slice(0, 200), agyModel);
+        await reply(
+          `🚀 Đã gửi prompt vào **Antigravity** (Model: **${agyModel}**, Job \`${job.id}\`).\n` +
+            (this.isStudioBridgeOnline()
+              ? '⏳ Cầu nối PC đang thực thi và sẽ gửi ảnh xác nhận về ngay!'
+              : '⚠️ Cầu nối PC đang Offline — hãy chạy `start-pc-antigravity-bridge.bat` trên Windows để thực thi lệnh này.')
+        );
+        return true;
+      }
       await runEditOrCreateFile(pending.type, raw);
       return true;
     }
@@ -3250,6 +3333,42 @@ class AntigravityBotEngine {
       const cmd = (m?.[1] || '').toLowerCase();
       const arg = (m?.[2] || '').trim();
 
+      if (cmd === 'screen' || cmd === 'chupmanhinh') {
+        const job = this.enqueueStudioJob('pc_screenshot', chatKey, 'capture', 'Chụp màn hình PC');
+        await reply(
+          this.isStudioBridgeOnline()
+            ? `📸 Đang chụp màn hình PC... (Job \`${job.id}\`)`
+            : `⚠️ Đã xếp lệnh chụp màn hình (\`${job.id}\`), nhưng Cầu nối PC đang Offline — hãy chạy \`start-pc-antigravity-bridge.bat\` trên Windows!`
+        );
+        return true;
+      }
+      if (cmd === 'agy') {
+        const agyModel = this.readStore().activeAntigravityModelByChat?.[chatKey] || 'pro';
+        if (arg) {
+          const job = this.enqueueStudioJob('agy_prompt', chatKey, arg, arg.slice(0, 200), agyModel);
+          await reply(
+            `🚀 Đã gửi prompt vào **Antigravity** (Model: **${agyModel}**, Job \`${job.id}\`).` +
+              (this.isStudioBridgeOnline() ? '' : '\n⚠️ Cầu nối PC đang Offline — hãy chạy `start-pc-antigravity-bridge.bat` trên Windows.')
+          );
+        } else {
+          this.pendingInput.set(chatKey, { type: 'agy_prompt', expiresAt: Date.now() + 15 * 60 * 1000 });
+          await reply(`💬 Nhập prompt bạn muốn gửi vào **Antigravity** (Model: **${agyModel}**):`);
+        }
+        return true;
+      }
+      if (cmd === 'agymodel') {
+        const cur = this.readStore().activeAntigravityModelByChat?.[chatKey] || 'pro';
+        await reply(
+          `🧠 **Chọn Model Antigravity**\n• Đang dùng: **${cur}**`,
+          [
+            [{ text: `${cur === 'flash_lite' ? '✅ ' : ''}⚡ Flash Lite (nhanh, nhẹ)`, callback_data: 'ag:agy_model:flash_lite' }],
+            [{ text: `${cur === 'flash' ? '✅ ' : ''}🚀 Flash (cân bằng)`, callback_data: 'ag:agy_model:flash' }],
+            [{ text: `${cur === 'pro' ? '✅ ' : ''}🧠 Pro (mạnh nhất)`, callback_data: 'ag:agy_model:pro' }],
+            [{ text: '🏠 Menu chính', callback_data: 'ag:menu' }],
+          ]
+        );
+        return true;
+      }
       if (cmd === 'aff' || cmd === 'linkaff' || cmd === 'guilinkaff') {
         if (arg) {
           await handleAffLinkSubmission(arg);
