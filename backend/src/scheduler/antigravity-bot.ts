@@ -149,7 +149,14 @@ const GOOGLE_WHISK_URL = `https://accounts.google.com/AccountChooser?Email=${enc
 
 export interface IStudioJob {
   id: string;
-  kind: 'gemini_image' | 'flow_video' | 'pc_screenshot' | 'agy_prompt' | 'agy_switch_model';
+  kind:
+    | 'gemini_image'
+    | 'flow_video'
+    | 'pc_screenshot'
+    | 'agy_prompt'
+    | 'agy_switch_model'
+    | 'pc_switch_tab'
+    | 'pc_open_app';
   chatId: string;
   prompt: string;
   rawIdea: string;
@@ -206,7 +213,7 @@ export interface IBatchVideoState {
 class AntigravityBotEngine {
   private pendingInput = new Map<
     string,
-    { type: 'editcode' | 'createfile' | 'set_title' | 'studio_image' | 'studio_video' | 'agy_prompt' | 'aff_link' | 'video_link' | 'vp_manual_edit' | 'qr_upload' | 'vp_custom_minutes' | 'cfg_proxy' | 'cfg_yt_api' | 'cfg_tt_api' | 'cmt_add' | 'cmt_reply_rule'; expiresAt: number }
+    { type: 'editcode' | 'createfile' | 'set_title' | 'studio_image' | 'studio_video' | 'agy_prompt' | 'pc_open_app' | 'aff_link' | 'video_link' | 'vp_manual_edit' | 'qr_upload' | 'vp_custom_minutes' | 'cfg_proxy' | 'cfg_yt_api' | 'cfg_tt_api' | 'cmt_add' | 'cmt_reply_rule'; expiresAt: number }
   >();
   private videoPipelineByChat = new Map<string, IVideoPipelineState>();
   private batchVideoByChat = new Map<string, IBatchVideoState>();
@@ -917,6 +924,10 @@ class AntigravityBotEngine {
           [
             { text: '📸 Chụp màn hình PC', callback_data: 'ag:pc_screenshot' },
             { text: '💬 Prompt Antigravity', callback_data: 'ag:agy_prompt' },
+          ],
+          [
+            { text: '🔄 Đổi tab / cửa sổ', callback_data: 'ag:pc_tab_menu' },
+            { text: '🖥️ Mở ứng dụng', callback_data: 'ag:pc_app_menu' },
           ],
           [
             { text: `🧠 Đổi Model AGY (${agyModel})`, callback_data: 'ag:agy_model_menu' },
@@ -1928,6 +1939,73 @@ class AntigravityBotEngine {
             [{ text: '🏠 Menu chính', callback_data: 'ag:menu' }],
           ]
         );
+        return true;
+      }
+      if (action === 'pc_tab_menu') {
+        await answerCb();
+        await reply(
+          `🔄 **Đổi Tab / Cửa sổ trên PC**\nChọn thao tác chuyển nhanh (xong sẽ chụp ảnh gửi về ngay):`,
+          [
+            [
+              { text: '🔄 Tab tiếp (Ctrl+Tab)', callback_data: 'ag:pc_tab:ctrl_tab' },
+              { text: '⬅️ Tab trước (Ctrl+Shift+Tab)', callback_data: 'ag:pc_tab:ctrl_shift_tab' },
+            ],
+            [
+              { text: '🪟 Đổi cửa sổ (Alt+Tab)', callback_data: 'ag:pc_tab:alt_tab' },
+              { text: '📸 Chụp màn hình', callback_data: 'ag:pc_screenshot' },
+            ],
+            [{ text: '🏠 Menu chính', callback_data: 'ag:menu' }],
+          ]
+        );
+        return true;
+      }
+      if (action === 'pc_tab') {
+        const mode = ['ctrl_tab', 'ctrl_shift_tab', 'alt_tab'].includes(val) ? val : 'ctrl_tab';
+        const job = this.enqueueStudioJob('pc_switch_tab', chatKey, mode, `Đổi tab (${mode})`);
+        await answerCb(`Đang chuyển (${mode})...`);
+        await reply(
+          this.isStudioBridgeOnline()
+            ? `🔄 Đang đổi tab/cửa sổ (\`${mode}\`, Job \`${job.id}\`) và chụp ảnh xác nhận...`
+            : `⚠️ Đã xếp lệnh đổi tab (\`${job.id}\`), nhưng Cầu nối PC đang Offline — hãy bật \`start-pc-antigravity-bridge.bat\` trên Windows.`
+        );
+        return true;
+      }
+      if (action === 'pc_app_menu') {
+        await answerCb();
+        await reply(
+          `🖥️ **Mở Ứng Dụng trên PC**\nChọn app mở nhanh hoặc gõ tên app bất kỳ:`,
+          [
+            [
+              { text: '🚀 Antigravity', callback_data: 'ag:pc_app:antigravity' },
+              { text: '🌐 Chrome', callback_data: 'ag:pc_app:chrome' },
+            ],
+            [
+              { text: '✈️ Telegram', callback_data: 'ag:pc_app:telegram' },
+              { text: '📁 File Explorer', callback_data: 'ag:pc_app:explorer' },
+            ],
+            [
+              { text: '⌨️ Gõ tên app khác', callback_data: 'ag:pc_app_custom' },
+              { text: '🏠 Menu chính', callback_data: 'ag:menu' },
+            ],
+          ]
+        );
+        return true;
+      }
+      if (action === 'pc_app') {
+        const appKey = (val || 'antigravity').trim();
+        const job = this.enqueueStudioJob('pc_open_app', chatKey, appKey, `Mở app ${appKey}`);
+        await answerCb(`Đang mở ${appKey}...`);
+        await reply(
+          this.isStudioBridgeOnline()
+            ? `🖥️ Đang mở **${appKey}** trên PC (Job \`${job.id}\`) và chụp ảnh xác nhận...`
+            : `⚠️ Đã xếp lệnh mở **${appKey}** (\`${job.id}\`), nhưng Cầu nối PC đang Offline — hãy bật \`start-pc-antigravity-bridge.bat\` trên Windows.`
+        );
+        return true;
+      }
+      if (action === 'pc_app_custom') {
+        this.pendingInput.set(chatKey, { type: 'pc_open_app', expiresAt: Date.now() + 15 * 60 * 1000 });
+        await answerCb('Nhập tên app muốn mở');
+        await reply('⌨️ Gõ tên ứng dụng muốn mở trên PC (vd: `notepad`, `calc`, `code`, `capcut`, `spotify`):');
         return true;
       }
       if (action === 'jobs_today') {
@@ -3323,6 +3401,16 @@ class AntigravityBotEngine {
         );
         return true;
       }
+      if (pending.type === 'pc_open_app') {
+        const appName = raw.trim();
+        const job = this.enqueueStudioJob('pc_open_app', chatKey, appName, `Mở app ${appName}`);
+        await reply(
+          this.isStudioBridgeOnline()
+            ? `🖥️ Đang mở **${appName}** trên PC (Job \`${job.id}\`) và chụp ảnh xác nhận...`
+            : `⚠️ Đã xếp lệnh mở **${appName}** (\`${job.id}\`), nhưng Cầu nối PC đang Offline — hãy bật \`start-pc-antigravity-bridge.bat\` trên Windows.`
+        );
+        return true;
+      }
       await runEditOrCreateFile(pending.type, raw);
       return true;
     }
@@ -3367,6 +3455,31 @@ class AntigravityBotEngine {
             [{ text: '🏠 Menu chính', callback_data: 'ag:menu' }],
           ]
         );
+        return true;
+      }
+      if (cmd === 'tab') {
+        const lower = arg.toLowerCase();
+        const mode = lower === 'alt' || lower === 'window' ? 'alt_tab' : lower === 'prev' || lower === 'back' ? 'ctrl_shift_tab' : 'ctrl_tab';
+        const job = this.enqueueStudioJob('pc_switch_tab', chatKey, mode, `Đổi tab (${mode})`);
+        await reply(
+          this.isStudioBridgeOnline()
+            ? `🔄 Đang đổi tab/cửa sổ (\`${mode}\`, Job \`${job.id}\`)...`
+            : `⚠️ Đã xếp lệnh đổi tab (\`${job.id}\`), nhưng Cầu nối PC đang Offline — hãy bật \`start-pc-antigravity-bridge.bat\`.`
+        );
+        return true;
+      }
+      if (cmd === 'open') {
+        if (arg) {
+          const job = this.enqueueStudioJob('pc_open_app', chatKey, arg, `Mở app ${arg}`);
+          await reply(
+            this.isStudioBridgeOnline()
+              ? `🖥️ Đang mở **${arg}** trên PC (Job \`${job.id}\`)...`
+              : `⚠️ Đã xếp lệnh mở **${arg}** (\`${job.id}\`), nhưng Cầu nối PC đang Offline — hãy bật \`start-pc-antigravity-bridge.bat\`.`
+          );
+        } else {
+          this.pendingInput.set(chatKey, { type: 'pc_open_app', expiresAt: Date.now() + 15 * 60 * 1000 });
+          await reply('⌨️ Gõ tên ứng dụng muốn mở trên PC (vd: `chrome`, `notepad`, `capcut`, `code`):');
+        }
         return true;
       }
       if (cmd === 'aff' || cmd === 'linkaff' || cmd === 'guilinkaff') {

@@ -157,6 +157,49 @@ async function completeJob(jobId, ok, error) {
   }).catch(() => undefined);
 }
 
+async function switchTabOnPc(mode) {
+  const sendKey = mode === 'alt_tab' ? '%{TAB}' : mode === 'ctrl_shift_tab' ? '^+{TAB}' : '^{TAB}';
+  const psScript = `
+$wshell = New-Object -ComObject WScript.Shell
+$wshell.SendKeys('${sendKey}')
+`;
+  await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psScript], { timeout: 10000 });
+}
+
+async function openAppOnPc(appRaw) {
+  const trimmed = String(appRaw || '').trim();
+  const key = trimmed.toLowerCase();
+  let psScript = '';
+  if (key === 'antigravity') {
+    psScript = `
+$wshell = New-Object -ComObject WScript.Shell
+if (-not $wshell.AppActivate('Antigravity')) { Start-Process 'antigravity' }
+`;
+  } else if (key === 'chrome') {
+    psScript = `Start-Process 'chrome'`;
+  } else if (key === 'telegram') {
+    psScript = `
+$wshell = New-Object -ComObject WScript.Shell
+if (-not $wshell.AppActivate('Telegram')) {
+  $tg = Join-Path $env:APPDATA 'Telegram Desktop\\Telegram.exe'
+  if (Test-Path $tg) { Start-Process $tg } else { Start-Process 'tg://' }
+}
+`;
+  } else if (key === 'explorer') {
+    psScript = `Start-Process 'explorer'`;
+  } else {
+    if (!/^[a-zA-Z0-9._\-\s:\\/]{1,80}$/.test(trimmed)) {
+      throw new Error('Tên ứng dụng chứa ký tự không hợp lệ.');
+    }
+    const b64 = Buffer.from(trimmed, 'utf8').toString('base64');
+    psScript = `
+$app = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${b64}'))
+Start-Process -FilePath $app
+`;
+  }
+  await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psScript], { timeout: 15000 });
+}
+
 async function handleJob(job) {
   const { id, kind, chatId, prompt, model } = job;
   console.log(`[Bridge] Claimed job ${id} (${kind})`);
@@ -201,6 +244,36 @@ async function handleJob(job) {
         } finally {
           if (fs.existsSync(tmpPng)) fs.unlinkSync(tmpPng);
         }
+      }
+      await completeJob(id, true);
+      return;
+    }
+
+    if (kind === 'pc_switch_tab') {
+      const mode = String(prompt || 'ctrl_tab');
+      await switchTabOnPc(mode);
+      await new Promise((r) => setTimeout(r, 700));
+      const tmpPng = path.join(os.tmpdir(), `vince_tab_${Date.now()}.png`);
+      try {
+        await captureScreenPng(tmpPng);
+        await sendTelegramPhoto(chatId, tmpPng, `🔄 Đã chuyển tab/cửa sổ (${mode})`);
+      } finally {
+        if (fs.existsSync(tmpPng)) fs.unlinkSync(tmpPng);
+      }
+      await completeJob(id, true);
+      return;
+    }
+
+    if (kind === 'pc_open_app') {
+      const appName = String(prompt || '').trim();
+      await openAppOnPc(appName);
+      await new Promise((r) => setTimeout(r, 1800));
+      const tmpPng = path.join(os.tmpdir(), `vince_app_${Date.now()}.png`);
+      try {
+        await captureScreenPng(tmpPng);
+        await sendTelegramPhoto(chatId, tmpPng, `🖥️ Đã mở ứng dụng: ${appName}`);
+      } finally {
+        if (fs.existsSync(tmpPng)) fs.unlinkSync(tmpPng);
       }
       await completeJob(id, true);
       return;
