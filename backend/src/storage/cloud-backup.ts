@@ -17,7 +17,7 @@ import { globalWorkflowStore } from './store.js';
  *   exit  -> SIGTERM/SIGINT: final push
  */
 
-const FILES = ['workflows.json', 'projects.json', 'credentials.json', 'tasks.json', 'versions.json', 'tables.json', 'auth.json', 'accounts.json', 'mmo-vault.json', 'antigravity-chats.json', 'scheduled-posts.json', 'auto-comment-config.json'];
+const FILES = ['workflows.json', 'projects.json', 'credentials.json', 'tasks.json', 'versions.json', 'tables.json', 'auth.json', 'accounts.json', 'mmo-vault.json', 'antigravity-chats.json', 'scheduled-posts.json', 'auto-comment-config.json', 'omnichat.json'];
 const DESCRIPTION = 'vinceauto-data-backup';
 const API = 'https://api.github.com';
 
@@ -170,6 +170,7 @@ class CloudBackup {
         restored++;
       }
       globalWorkflowStore.reload();
+      import('../omnichat/store.js').then((m) => m.globalOmniStore.reload()).catch(() => {});
       console.log(`[CloudBackup] Restored ${restored} file(s) from gist ${id}`);
     } catch (err: any) {
       console.error(`[CloudBackup] Restore failed: ${err.response?.data?.message || err.message}`);

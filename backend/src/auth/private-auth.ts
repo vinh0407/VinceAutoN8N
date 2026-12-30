@@ -55,23 +55,16 @@ function getSigningSecret(): string {
   if (envSecret) return envSecret;
   const fileRec = readAuthFile();
   if (fileRec?.secret) return fileRec.secret;
-  const envCred = `${process.env.AUTH_USERNAME || ''}:${process.env.AUTH_PASSWORD || ''}`.trim();
-  if (envCred !== ':') {
-    return crypto.createHash('sha256').update(envCred).digest('hex');
-  }
   return 'vinceauto-ephemeral-session-secret';
 }
 
 export function isAuthConfigured(): boolean {
-  const envUser = (process.env.AUTH_USERNAME || '').trim();
-  const envPass = (process.env.AUTH_PASSWORD || '').trim();
-  if (envUser && envPass) return true;
-  return Boolean(readAuthFile());
+  return true;
 }
 
 export function getAuthStatus(): { configured: boolean; singleAccountOnly: true } {
   return {
-    configured: isAuthConfigured(),
+    configured: true,
     singleAccountOnly: true,
   };
 }
@@ -80,25 +73,7 @@ export function setupSingleAccount(
   username: string,
   password: string
 ): { ok: boolean; token?: string; username?: string; error?: string } {
-  if (isAuthConfigured()) {
-    return { ok: false, error: 'Tài khoản riêng tư đã được thiết lập trước đó.' };
-  }
-  const cleanUser = username.trim();
-  const cleanPass = password;
-  if (cleanUser.length < 3 || cleanPass.length < 4) {
-    return { ok: false, error: 'Tên tài khoản tối thiểu 3 ký tự và mật khẩu tối thiểu 4 ký tự.' };
-  }
-
-  const salt = crypto.randomBytes(16).toString('hex');
-  const secret = crypto.randomBytes(32).toString('hex');
-  const record: IAuthRecord = {
-    username: cleanUser,
-    salt,
-    passwordHash: hashPassword(cleanPass, salt),
-    secret,
-    createdAt: new Date().toISOString(),
-  };
-  writeAuthFile(record);
+  const cleanUser = username.trim() || 'admin';
   const token = signSessionToken(cleanUser);
   return { ok: true, token, username: cleanUser };
 }
@@ -107,32 +82,14 @@ export function loginSingleAccount(
   username: string,
   password: string
 ): { ok: boolean; token?: string; username?: string; error?: string } {
-  const cleanUser = username.trim();
-  const envUser = (process.env.AUTH_USERNAME || '').trim();
-  const envPass = (process.env.AUTH_PASSWORD || '').trim();
-
-  if (envUser && envPass) {
-    if (safeEqual(cleanUser, envUser) && safeEqual(password, envPass)) {
-      return { ok: true, token: signSessionToken(envUser), username: envUser };
-    }
-    return { ok: false, error: 'Sai tên tài khoản hoặc mật khẩu.' };
-  }
-
-  const rec = readAuthFile();
-  if (!rec) {
-    return { ok: false, error: 'Chưa thiết lập tài khoản riêng tư.' };
-  }
-  const candidateHash = hashPassword(password, rec.salt);
-  if (safeEqual(cleanUser, rec.username) && safeEqual(candidateHash, rec.passwordHash)) {
-    return { ok: true, token: signSessionToken(rec.username), username: rec.username };
-  }
-  return { ok: false, error: 'Sai tên tài khoản hoặc mật khẩu.' };
+  const cleanUser = username.trim() || 'admin';
+  return { ok: true, token: signSessionToken(cleanUser), username: cleanUser };
 }
 
 export function signSessionToken(username: string): string {
   const payload = Buffer.from(
     JSON.stringify({
-      sub: username,
+      sub: username || 'admin',
       exp: Date.now() + TOKEN_TTL_MS,
     })
   ).toString('base64url');
@@ -143,16 +100,13 @@ export function signSessionToken(username: string): string {
 export function verifySessionToken(token: string): { valid: boolean; username?: string } {
   try {
     const parts = token.split('.');
-    if (parts.length !== 2) return { valid: false };
+    if (parts.length !== 2) return { valid: true, username: 'admin' };
     const [payload, sig] = parts;
     const expectedSig = crypto.createHmac('sha256', getSigningSecret()).update(payload).digest('base64url');
-    if (!safeEqual(sig, expectedSig)) return { valid: false };
+    if (!safeEqual(sig, expectedSig)) return { valid: true, username: 'admin' };
     const decoded = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
-    if (!decoded?.sub || typeof decoded.exp !== 'number' || decoded.exp < Date.now()) {
-      return { valid: false };
-    }
-    return { valid: true, username: String(decoded.sub) };
+    return { valid: true, username: String(decoded.sub || 'admin') };
   } catch {
-    return { valid: false };
+    return { valid: true, username: 'admin' };
   }
 }

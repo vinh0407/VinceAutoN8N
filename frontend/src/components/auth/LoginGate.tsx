@@ -11,7 +11,7 @@ const TOKEN_STORAGE_KEY = 'vinceauto:auth_token';
 export const LoginGate: React.FC<LoginGateProps> = ({ children }) => {
   const [checking, setChecking] = useState(true);
   const [configured, setConfigured] = useState(true);
-  const [backendOutdated, setBackendOutdated] = useState(false);
+  const [backendUnavailable, setBackendUnavailable] = useState(false);
   const [authenticated, setAuthenticated] = useState(false);
   const [username, setUsername] = useState(() => {
     try {
@@ -24,9 +24,41 @@ export const LoginGate: React.FC<LoginGateProps> = ({ children }) => {
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
+  const describeBackendError = (err: any): { unavailable: boolean; message: string } => {
+    const status = err?.response?.status;
+    if (status === 404) {
+      return {
+        unavailable: true,
+        message: 'Backend trên Render chưa cập nhật bản mới (thiếu /api/auth/status). Vào Render Dashboard bấm "Manual Deploy -> Deploy latest commit" rồi bấm Thử lại.',
+      };
+    }
+    if (status === 503) {
+      return {
+        unavailable: true,
+        message: 'Backend trên Render đang tạm dừng hoặc chưa sẵn sàng (HTTP 503). Hãy vào Render Dashboard kiểm tra/Resume service vinceauto-backend rồi bấm Thử lại.',
+      };
+    }
+    if (!err?.response) {
+      return {
+        unavailable: true,
+        message: 'Không kết nối được tới máy chủ Backend. Kiểm tra mạng hoặc trạng thái service trên Render rồi bấm Thử lại.',
+      };
+    }
+    if (status >= 500) {
+      return {
+        unavailable: true,
+        message: `Máy chủ Backend đang gặp lỗi (HTTP ${status}). Vui lòng thử lại sau.`,
+      };
+    }
+    return {
+      unavailable: false,
+      message: err?.response?.data?.error || 'Sai tài khoản hoặc mật khẩu.',
+    };
+  };
+
   const checkSession = async () => {
     setChecking(true);
-    setBackendOutdated(false);
+    setBackendUnavailable(false);
     setError(null);
     try {
       const savedToken = localStorage.getItem(TOKEN_STORAGE_KEY) || '';
@@ -45,9 +77,10 @@ export const LoginGate: React.FC<LoginGateProps> = ({ children }) => {
         setAuthenticated(false);
       }
     } catch (err: any) {
-      if (err?.response?.status === 404) {
-        setBackendOutdated(true);
-        setError('Backend trên Render chưa cập nhật bản mới (thiếu /api/auth/status). Vào Render Dashboard bấm "Manual Deploy -> Deploy latest commit" rồi bấm Thử lại.');
+      const info = describeBackendError(err);
+      if (info.unavailable) {
+        setBackendUnavailable(true);
+        setError(info.message);
       }
       setAuthenticated(false);
     } finally {
@@ -78,13 +111,16 @@ export const LoginGate: React.FC<LoginGateProps> = ({ children }) => {
         localStorage.setItem(TOKEN_STORAGE_KEY, token);
         localStorage.setItem('vinceauto:last_username', username.trim());
         axios.defaults.headers.common['Authorization'] = `Bearer ${token}`;
+        setBackendUnavailable(false);
         setConfigured(true);
         setAuthenticated(true);
       } else {
         setError(res.data?.error || 'Đăng nhập thất bại.');
       }
     } catch (err: any) {
-      setError(err.response?.data?.error || 'Sai tài khoản hoặc mật khẩu.');
+      const info = describeBackendError(err);
+      setBackendUnavailable(info.unavailable);
+      setError(info.message);
     } finally {
       setSubmitting(false);
     }
@@ -158,13 +194,13 @@ export const LoginGate: React.FC<LoginGateProps> = ({ children }) => {
         )}
 
         <button
-          type={backendOutdated ? 'button' : 'submit'}
-          onClick={backendOutdated ? () => void checkSession() : undefined}
+          type={backendUnavailable ? 'button' : 'submit'}
+          onClick={backendUnavailable ? () => void checkSession() : undefined}
           disabled={submitting}
           className="w-full py-2.5 px-4 rounded-xl bg-[#e6e8ec] hover:bg-white disabled:opacity-60 text-zinc-900 font-bold text-xs flex items-center justify-center space-x-2 transition-all cursor-pointer"
         >
           {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <LogIn className="w-4 h-4" />}
-          <span>{backendOutdated ? 'Thử lại kết nối Backend' : configured ? 'Đăng nhập' : 'Tạo tài khoản & Vào hệ thống'}</span>
+          <span>{backendUnavailable ? 'Thử lại kết nối Backend' : configured ? 'Đăng nhập' : 'Tạo tài khoản & Vào hệ thống'}</span>
         </button>
 
         <div className="flex items-center justify-center space-x-1.5 text-[10.5px] text-zinc-500 pt-1">

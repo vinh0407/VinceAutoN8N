@@ -9,6 +9,10 @@
       "destination": "https://vinceauto-backend.onrender.com/webhook/$1"
     },
     {
+      "source": "/web/(.*)",
+      "destination": "https://vinceauto-backend.onrender.com/web/$1"
+    },
+    {
       "source": "/health",
       "destination": "https://vinceauto-backend.onrender.com/health"
     },

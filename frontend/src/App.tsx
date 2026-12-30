@@ -32,6 +32,7 @@ import { AIWorkflowAssistant } from './components/ai-builder/AIWorkflowAssistant
 import { ExecutionMonitor } from './components/monitor/ExecutionMonitor';
 import { CredentialsModal } from './components/credentials/CredentialsModal';
 import { AccountsHubModal } from './components/credentials/AccountsHubModal';
+import { OmniChatHubModal } from './components/omnichat/OmniChatHubModal';
 import { MMOVaultModal } from './components/vault/MMOVaultModal';
 import { ExecutionsListModal } from './components/executions/ExecutionsListModal';
 import { ProjectTemplatesModal } from './components/templates/ProjectTemplatesModal';
@@ -118,6 +119,7 @@ export function App() {
   const [selectedAgentLog, setSelectedAgentLog] = useState<IAIAgentProjectLog | null>(null);
   const [showCredentials, setShowCredentials] = useState(false);
   const [showAccountsHub, setShowAccountsHub] = useState(false);
+  const [showOmniChatHub, setShowOmniChatHub] = useState(false);
   const [showExecutionsList, setShowExecutionsList] = useState(false);
   const [showLogsDrawer, setShowLogsDrawer] = useState(false);
   const [showTemplatesModal, setShowTemplatesModal] = useState(false);
@@ -1058,6 +1060,7 @@ export function App() {
           onOpenVersions={() => setShowVersionsModal(true)}
           onOpenTables={() => setShowTablesModal(true)}
           onOpenAccounts={() => setShowAccountsHub(true)}
+          onOpenOmniChat={() => setShowOmniChatHub(true)}
           onOpenVault={() => setShowVaultModal(true)}
           isRunning={isRunning}
         />
@@ -1242,6 +1245,11 @@ export function App() {
           {/* Multi-Account Hub Modal */}
           {showAccountsHub && (
             <AccountsHubModal onClose={() => setShowAccountsHub(false)} />
+          )}
+
+          {/* OmniChat Hub Modal (cloned from revidapi-kenh-chat v1.5.8) */}
+          {showOmniChatHub && (
+            <OmniChatHubModal onClose={() => setShowOmniChatHub(false)} />
           )}
 
           {/* Executions History Modal */}
