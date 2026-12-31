@@ -285,6 +285,226 @@ export function createServer() {
     }
   });
 
+  // 1-Click Facebook Permanent Page Token Setup (exchanges short User Token -> 60-day -> Permanent Page Token)
+  app.get('/fb-setup', (req, res) => {
+    const appId = (process.env.FACEBOOK_APP_ID || '').trim();
+    const tieuVinhPageId = (process.env.FACEBOOK_TIEU_VINH_PAGE_ID || '1357489464122442').trim();
+    const hasSecret = Boolean((process.env.FACEBOOK_APP_SECRET || '').trim());
+    res.status(200).send(`<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Cập nhật Facebook Page Token — VinceAuto</title>
+<style>
+  body { font-family: system-ui, -apple-system, sans-serif; background: #0d1117; color: #e6edf3; margin: 0; padding: 32px 16px; }
+  .card { max-width: 640px; margin: 0 auto; background: #161b22; border: 1px solid #30363d; border-radius: 14px; padding: 24px; }
+  h1 { font-size: 20px; margin: 0 0 8px; }
+  p, li { color: #9da7b3; font-size: 14px; line-height: 1.55; }
+  textarea { width: 100%; box-sizing: border-box; min-height: 92px; padding: 12px; border-radius: 10px; border: 1px solid #30363d; background: #0d1117; color: #e6edf3; font-family: monospace; font-size: 12.5px; margin-top: 8px; }
+  button { margin-top: 14px; width: 100%; padding: 12px 16px; border-radius: 10px; border: none; background: #238636; color: #fff; font-weight: 700; font-size: 14px; cursor: pointer; }
+  button:disabled { opacity: 0.6; cursor: wait; }
+  .ok { color: #3fb950; } .err { color: #f85149; }
+  pre { background: #0d1117; border: 1px solid #30363d; border-radius: 10px; padding: 12px; white-space: pre-wrap; font-size: 12.5px; display: none; margin-top: 14px; }
+  a { color: #58a6ff; }
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>🔑 Tự động đổi Facebook Page Token vĩnh viễn</h1>
+  <p>App ID: <b>${appId || '(chưa có)'}</b> • App Secret: <b>${hasSecret ? 'Đã cấu hình ✓' : 'Chưa có ✗'}</b> • Page Tiểu Vinh: <b>${tieuVinhPageId}</b></p>
+  <ol>
+    <li>Mở <a href="https://developers.facebook.com/tools/explorer/" target="_blank">Graph API Explorer</a> (đúng App <b>${appId}</b>).</li>
+    <li>Thêm quyền: <code>pages_show_list</code>, <code>pages_read_engagement</code>, <code>pages_manage_posts</code>, <code>pages_manage_engagement</code>.</li>
+    <li>Bấm <b>Generate Access Token</b> → Copy token (bắt đầu bằng <code>EAA...</code>) dán vào ô dưới rồi bấm nút — hệ thống sẽ tự đổi sang <b>Page Token vĩnh viễn</b>, lưu vào VinceAuto + GitHub Gist và kích hoạt lại hàng đợi 49 video.</li>
+  </ol>
+  <label style="font-size:13px;font-weight:600;">User Access Token ngắn hạn (EAA...):</label>
+  <textarea id="tok" placeholder="Dán token EAA... từ Graph API Explorer (chỉ lưu local/cloud backup, không qua chat)"></textarea>
+  <button id="btn" onclick="submitToken()">⚡ Tự động đổi sang Token Vĩnh Viễn &amp; Lưu</button>
+  <pre id="out"></pre>
+</div>
+<script>
+async function submitToken() {
+  const btn = document.getElementById('btn');
+  const out = document.getElementById('out');
+  const token = document.getElementById('tok').value.trim();
+  out.style.display = 'block';
+  if (!token.startsWith('EAA')) {
+    out.className = 'err';
+    out.textContent = 'Token phải bắt đầu bằng EAA...';
+    return;
+  }
+  btn.disabled = true;
+  out.className = '';
+  out.textContent = 'Đang đổi sang Long-Lived Token và lấy Page Token vĩnh viễn...';
+  try {
+    const r = await fetch('/api/facebook/exchange-token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userToken: token, triggerTick: true })
+    });
+    const d = await r.json();
+    out.className = d.success ? 'ok' : 'err';
+    out.textContent = d.success
+      ? '✅ THÀNH CÔNG!\\n' + (d.summary || '') + '\\n' + (d.pages || []).map(p => '• ' + p.name + ' (' + p.id + ') — ' + (p.savedAs || 'không đổi')).join('\\n')
+      : '❌ Lỗi: ' + (d.error || 'Không rõ');
+    if (d.success) document.getElementById('tok').value = '';
+  } catch (e) {
+    out.className = 'err';
+    out.textContent = '❌ Lỗi kết nối: ' + e.message;
+  } finally {
+    btn.disabled = false;
+  }
+}
+</script>
+</body>
+</html>`);
+  });
+
+  app.post('/api/facebook/exchange-token', async (req, res) => {
+    const rawUserToken = String(req.body?.userToken || '').trim();
+    const triggerTick = Boolean(req.body?.triggerTick);
+    if (!rawUserToken.startsWith('EAA')) {
+      return res.status(400).json({ success: false, error: 'Token không hợp lệ (cần bắt đầu bằng EAA...).' });
+    }
+    const appId = (process.env.FACEBOOK_APP_ID || '').trim();
+    const appSecret = (process.env.FACEBOOK_APP_SECRET || '').trim();
+    const tieuVinhPageId = (process.env.FACEBOOK_TIEU_VINH_PAGE_ID || '1357489464122442').trim();
+    const catnAiPageId = (process.env.FACEBOOK_CATNAI_PAGE_ID || '1282948524895927').trim();
+
+    try {
+      // Step 1: Exchange short-lived user token -> 60-day long-lived user token (if App ID + Secret configured)
+      let workingToken = rawUserToken;
+      let exchanged = false;
+      if (appId && appSecret) {
+        const exRes = await axios.get('https://graph.facebook.com/v21.0/oauth/access_token', {
+          params: {
+            grant_type: 'fb_exchange_token',
+            client_id: appId,
+            client_secret: appSecret,
+            fb_exchange_token: rawUserToken,
+          },
+          timeout: 15000,
+        });
+        if (exRes.data?.access_token) {
+          workingToken = String(exRes.data.access_token).trim();
+          exchanged = true;
+        }
+      }
+
+      // Step 2: Fetch permanent Page Access Tokens from /me/accounts
+      const pagesRes = await axios.get('https://graph.facebook.com/v21.0/me/accounts', {
+        params: { fields: 'id,name,access_token', access_token: workingToken },
+        timeout: 15000,
+      });
+      const rawPages: Array<{ id: string; name: string; access_token?: string }> = pagesRes.data?.data || [];
+      const savedPages: Array<{ id: string; name: string; savedAs: string }> = [];
+      const credUpdates: Record<string, string> = {};
+      const envUpdates: Record<string, string> = {};
+
+      for (const p of rawPages) {
+        const pageTok = String(p.access_token || '').trim();
+        if (!pageTok) continue;
+        let savedAs = '';
+        if (p.id === tieuVinhPageId || /tiểu vinh/i.test(p.name || '')) {
+          credUpdates.FACEBOOK_TIEU_VINH_TOKEN = pageTok;
+          credUpdates.FACEBOOK_TIEU_VINH_PAGE_ID = p.id;
+          credUpdates.FACEBOOK_ACCESS_TOKEN = pageTok;
+          envUpdates.FACEBOOK_TIEU_VINH_TOKEN = pageTok;
+          envUpdates.FACEBOOK_ACCESS_TOKEN = pageTok;
+          process.env.FACEBOOK_TIEU_VINH_TOKEN = pageTok;
+          process.env.FACEBOOK_ACCESS_TOKEN = pageTok;
+          savedAs = 'FACEBOOK_TIEU_VINH_TOKEN (Page Token vĩnh viễn)';
+        } else if (p.id === catnAiPageId || /loài mèo|catnai/i.test(p.name || '')) {
+          credUpdates.FACEBOOK_CATNAI_TOKEN = pageTok;
+          envUpdates.FACEBOOK_CATNAI_TOKEN = pageTok;
+          process.env.FACEBOOK_CATNAI_TOKEN = pageTok;
+          savedAs = 'FACEBOOK_CATNAI_TOKEN (Page Token vĩnh viễn)';
+        }
+        savedPages.push({ id: p.id, name: p.name, savedAs: savedAs || 'đã phát hiện' });
+      }
+
+      // If caller pasted a Page Token directly (/me/accounts empty), verify via /me
+      if (rawPages.length === 0) {
+        const meRes = await axios.get('https://graph.facebook.com/v21.0/me', {
+          params: { fields: 'id,name', access_token: workingToken },
+          timeout: 10000,
+        });
+        const meId = String(meRes.data?.id || '');
+        const meName = String(meRes.data?.name || '');
+        if (meId === tieuVinhPageId || /tiểu vinh/i.test(meName)) {
+          credUpdates.FACEBOOK_TIEU_VINH_TOKEN = workingToken;
+          credUpdates.FACEBOOK_ACCESS_TOKEN = workingToken;
+          envUpdates.FACEBOOK_TIEU_VINH_TOKEN = workingToken;
+          envUpdates.FACEBOOK_ACCESS_TOKEN = workingToken;
+          process.env.FACEBOOK_TIEU_VINH_TOKEN = workingToken;
+          process.env.FACEBOOK_ACCESS_TOKEN = workingToken;
+          savedPages.push({ id: meId, name: meName, savedAs: 'FACEBOOK_TIEU_VINH_TOKEN' });
+        } else if (meId === catnAiPageId || /loài mèo|catnai/i.test(meName)) {
+          credUpdates.FACEBOOK_CATNAI_TOKEN = workingToken;
+          envUpdates.FACEBOOK_CATNAI_TOKEN = workingToken;
+          process.env.FACEBOOK_CATNAI_TOKEN = workingToken;
+          savedPages.push({ id: meId, name: meName, savedAs: 'FACEBOOK_CATNAI_TOKEN' });
+        }
+      }
+
+      if (Object.keys(credUpdates).length === 0) {
+        return res.status(400).json({
+          success: false,
+          error: 'Không tìm thấy Page Tiểu Vinh review (1357489464122442) trong token này. Hãy kiểm tra quyền pages_show_list & pages_manage_posts.',
+          pages: savedPages,
+        });
+      }
+
+      // Save to credentials.json + push encrypted GitHub Gist backup
+      globalWorkflowStore.setCredentials(credUpdates);
+
+      // Persist to local backend/.env if present
+      const envFile = path.resolve(process.cwd(), '.env');
+      if (fs.existsSync(envFile)) {
+        const lines = fs.readFileSync(envFile, 'utf-8').split(/\r?\n/);
+        for (const [k, v] of Object.entries(envUpdates)) {
+          const idx = lines.findIndex((l) => l.startsWith(`${k}=`));
+          if (idx >= 0) lines[idx] = `${k}=${v}`;
+          else lines.push(`${k}=${v}`);
+        }
+        fs.writeFileSync(envFile, lines.join('\n').replace(/\n+$/, '\n'), 'utf-8');
+      }
+
+      // Also refresh matching entries in accounts.json if present
+      for (const acc of globalAccountsStore.listPublic('facebook')) {
+        if (envUpdates.FACEBOOK_TIEU_VINH_TOKEN && (!/catnai|loài mèo/i.test(acc.label || '') || acc.identifier === tieuVinhPageId)) {
+          globalAccountsStore.upsert({
+            id: acc.id,
+            platform: acc.platform,
+            label: acc.label,
+            identifier: acc.identifier,
+            token: envUpdates.FACEBOOK_TIEU_VINH_TOKEN,
+            resources: acc.resources,
+            isDefault: acc.isDefault,
+          });
+        }
+      }
+
+      await globalCloudBackup.push();
+
+      if (triggerTick) {
+        const { globalSocialPublisher } = await import('../scheduler/social-publisher.js');
+        void globalSocialPublisher.tick();
+      }
+
+      res.json({
+        success: true,
+        exchangedLongLived: exchanged,
+        summary: `Đã lưu ${Object.keys(envUpdates).join(', ')} và đồng bộ GitHub Gist${triggerTick ? ' + kích hoạt lại hàng đợi đăng tự động' : ''}.`,
+        pages: savedPages,
+      });
+    } catch (err: any) {
+      const fbMsg = err?.response?.data?.error?.message || err?.message || 'Lỗi đổi Facebook token';
+      res.status(400).json({ success: false, error: fbMsg });
+    }
+  });
+
   // Read-only YouTube Cloud extraction probe (verifies Innertube IOS from Render IP without secrets)
   app.get('/api/debug/yt-probe', async (req, res) => {
     const vid = String(req.query.v || 'LwYMP8zhzeU').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 20);
