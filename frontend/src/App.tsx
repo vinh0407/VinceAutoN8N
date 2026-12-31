@@ -56,6 +56,7 @@ export function App() {
   const edgesRef = React.useRef<Edge[]>(edges);
   nodesRef.current = nodes;
   edgesRef.current = edges;
+  const loadedWorkflowIdRef = React.useRef<string | null>(null);
   const autoSaveTimerRef = React.useRef<number | null>(null);
   const skipNextAutoSaveRef = React.useRef<boolean>(false);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
@@ -515,18 +516,49 @@ export function App() {
     );
   };
 
+  const normalizeConnections = (raw: any): Array<{ source: string; target: string }> => {
+    if (Array.isArray(raw)) {
+      return raw
+        .filter((c) => c && typeof c.source === 'string' && typeof c.target === 'string')
+        .map((c) => ({ source: c.source, target: c.target }));
+    }
+    if (raw && typeof raw === 'object') {
+      const pairs: Array<{ source: string; target: string }> = [];
+      for (const [source, branches] of Object.entries<any>(raw)) {
+        const mainGroups = Array.isArray(branches?.main) ? branches.main : [];
+        for (const group of mainGroups) {
+          if (!Array.isArray(group)) continue;
+          for (const targetObj of group) {
+            const target = typeof targetObj?.node === 'string' ? targetObj.node : '';
+            if (target) pairs.push({ source, target });
+          }
+        }
+      }
+      return pairs;
+    }
+    return [];
+  };
+
   const loadWorkflow = (wf: IWorkflow) => {
+    // Cancel any pending autosave from the previous workflow BEFORE switching
+    if (autoSaveTimerRef.current) {
+      window.clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
     skipNextAutoSaveRef.current = true;
+    loadedWorkflowIdRef.current = wf.id;
     setCurrentWorkflow(wf);
     try {
       if (wf?.id) localStorage.setItem('vinceauto:lastWorkflowId', wf.id);
     } catch {
       // ignore storage errors
     }
-    const flowNodes: Node[] = (wf.nodes || []).map((n: any) => ({
+    const flowNodes: Node[] = (wf.nodes || []).map((n: any, index: number) => ({
       id: n.id,
       type: 'vinceNode',
-      position: { x: n.position[0], y: n.position[1] },
+      position: Array.isArray(n.position) && n.position.length >= 2
+        ? { x: Number(n.position[0]) || 0, y: Number(n.position[1]) || 0 }
+        : { x: 100 + index * 260, y: 200 },
       data: {
         id: n.id,
         name: n.name,
@@ -536,7 +568,7 @@ export function App() {
       },
     }));
 
-    const flowEdges: Edge[] = (wf.connections || []).map((c: any, index: number) => ({
+    const flowEdges: Edge[] = normalizeConnections(wf.connections).map((c, index) => ({
       id: `edge_${c.source}_${c.target}_${index}`,
       source: c.source,
       target: c.target,
@@ -544,6 +576,8 @@ export function App() {
       style: { stroke: '#383838', strokeWidth: 2 },
     }));
 
+    nodesRef.current = flowNodes;
+    edgesRef.current = flowEdges;
     setNodes(flowNodes);
     setEdges(flowEdges);
     setExecutionSummary(null);
@@ -568,6 +602,10 @@ export function App() {
 
   const handleSaveWorkflow = async (overrides?: Partial<IWorkflow>, silent = false) => {
     if (!currentWorkflow) return;
+    // Guard against saving stale nodes from a previously open workflow during switch
+    if (loadedWorkflowIdRef.current && loadedWorkflowIdRef.current !== currentWorkflow.id) {
+      return;
+    }
 
     const latestNodes = nodesRef.current;
     const latestEdges = edgesRef.current;
@@ -592,7 +630,9 @@ export function App() {
     try {
       const res = await axios.post('/api/workflows', updatedWorkflow);
       if (res.data?.success) {
-        setCurrentWorkflow(res.data.workflow);
+        if (loadedWorkflowIdRef.current === updatedWorkflow.id) {
+          setCurrentWorkflow(res.data.workflow);
+        }
         await refreshProjects();
       }
     } catch (err: any) {
@@ -1216,6 +1256,7 @@ export function App() {
           onDrop={handleCanvasDrop}
         >
           <ReactFlow
+            key={currentWorkflow?.id || 'empty'}
             nodes={nodes}
             edges={edges}
             onNodesChange={onNodesChange}

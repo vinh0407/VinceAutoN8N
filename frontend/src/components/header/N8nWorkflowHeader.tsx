@@ -52,15 +52,21 @@ export const N8nWorkflowHeader: React.FC<N8nWorkflowHeaderProps> = ({
   isRunning,
 }) => {
   const [isEditing, setIsEditing] = useState(false);
-  const [name, setName] = useState(workflow?.name || 'My workflow 2');
+  const [name, setName] = useState(workflow?.name || '');
   const [showMoreMenu, setShowMoreMenu] = useState(false);
   const [showPublishMenu, setShowPublishMenu] = useState(false);
+
+  React.useEffect(() => {
+    setName(workflow?.name || '');
+    setIsEditing(false);
+  }, [workflow?.id, workflow?.name]);
 
   const isActive = Boolean(workflow?.active);
 
   const handleFinishEdit = () => {
     setIsEditing(false);
-    if (name.trim()) onUpdateWorkflowName(name.trim());
+    const trimmed = name.trim();
+    if (trimmed && trimmed !== workflow?.name) onUpdateWorkflowName(trimmed);
   };
 
   return (
@@ -86,10 +92,13 @@ export const N8nWorkflowHeader: React.FC<N8nWorkflowHeaderProps> = ({
           />
         ) : (
           <span
-            onClick={() => setIsEditing(true)}
+            onClick={() => {
+              setName(workflow?.name || '');
+              setIsEditing(true);
+            }}
             className="text-white font-medium hover:text-slate-200 cursor-pointer"
           >
-            {workflow?.name || 'My workflow 2'}
+            {workflow?.name || 'Chưa chọn bản vẽ'}
           </span>
         )}
 
