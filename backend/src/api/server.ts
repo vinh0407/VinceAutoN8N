@@ -473,13 +473,24 @@ async function submitToken() {
 
       // Also refresh matching entries in accounts.json if present
       for (const acc of globalAccountsStore.listPublic('facebook')) {
-        if (envUpdates.FACEBOOK_TIEU_VINH_TOKEN && (!/catnai|loài mèo/i.test(acc.label || '') || acc.identifier === tieuVinhPageId)) {
+        const isCatnai = /catnai|loài mèo/i.test(acc.label || '') || acc.identifier === '1282948524895927';
+        if (envUpdates.FACEBOOK_TIEU_VINH_TOKEN && (!isCatnai || acc.identifier === tieuVinhPageId)) {
           globalAccountsStore.upsert({
             id: acc.id,
             platform: acc.platform,
             label: acc.label,
             identifier: acc.identifier,
             token: envUpdates.FACEBOOK_TIEU_VINH_TOKEN,
+            resources: acc.resources,
+            isDefault: acc.isDefault,
+          });
+        } else if (envUpdates.FACEBOOK_CATNAI_TOKEN && isCatnai) {
+          globalAccountsStore.upsert({
+            id: acc.id,
+            platform: acc.platform,
+            label: acc.label,
+            identifier: acc.identifier,
+            token: envUpdates.FACEBOOK_CATNAI_TOKEN,
             resources: acc.resources,
             isDefault: acc.isDefault,
           });
