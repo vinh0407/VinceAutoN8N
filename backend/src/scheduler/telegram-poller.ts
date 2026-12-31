@@ -96,6 +96,10 @@ export class TelegramPollingManager {
 
   /** Re-scan active workflows and (re)start/stop pollers as needed. */
   refresh() {
+    if (String(process.env.DISABLE_TELEGRAM_POLLER || '').toLowerCase() === 'true') {
+      console.log('[TelegramPoller] Disabled via DISABLE_TELEGRAM_POLLER=true (standby failover mode).');
+      return;
+    }
     const wanted = new Map<string, string[]>(); // token -> workflowIds
 
     for (const wf of globalWorkflowStore.getWorkflows()) {

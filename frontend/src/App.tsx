@@ -40,6 +40,7 @@ import { TasksManagerModal } from './components/tasks/TasksManagerModal';
 import { WorkflowVersionModal } from './components/canvas/WorkflowVersionModal';
 import { DataTablesModal } from './components/tables/DataTablesModal';
 import { IWorkflow, INodeDescription, IExecutionSummary, IProject } from './types';
+import { getActiveBackendUrl, getActiveBackendLabel, pickHealthyBackend } from './utils/backendFailover';
 
 export function App() {
   const [projects, setProjects] = useState<IProject[]>([]);
@@ -220,6 +221,7 @@ export function App() {
   const loadInitialWorkspace = useCallback(async () => {
     setRetryingBackend(true);
     try {
+      await pickHealthyBackend();
       axios
         .get('/api/nodes')
         .then((res) => {
@@ -322,44 +324,52 @@ export function App() {
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
-  // Fetch initial data & connect WebSocket
+  // Fetch initial data & connect WebSocket (with failover-aware base URL)
   useEffect(() => {
-    void loadInitialWorkspace();
-
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const defaultWsUrl = `${protocol}//${window.location.host}/ws`;
-    const apiBase =
-      (import.meta as any).env?.VITE_API_BASE_URL ||
-      (axios.defaults.baseURL || '');
-    const wsUrl =
-      (import.meta as any).env?.VITE_WS_URL ||
-      (apiBase ? apiBase.replace(/^http/, 'ws').replace(/\/+$/, '') + '/ws' : defaultWsUrl);
+    let disposed = false;
     let ws: WebSocket | null = null;
-    try {
-      ws = new WebSocket(wsUrl);
-      ws.onerror = () => {
-        // Backend status is surfaced by loadInitialWorkspace banner
-      };
-      ws.onmessage = (event) => {
-        try {
-          const payload = JSON.parse(event.data);
-          if (payload.type === 'node_start') {
-            updateNodeExecutionState(payload.nodeId, 'running');
-          } else if (payload.type === 'node_finish') {
-            updateNodeExecutionState(payload.nodeId, 'success', payload.data?.durationMs, payload.data?.itemsCount);
-          } else if (payload.type === 'node_error') {
-            updateNodeExecutionState(payload.nodeId, 'error');
-          } else if (payload.type === 'workflow_finish') {
-            setIsRunning(false);
-            setExecutionSummary(payload.data);
+
+    const connectWs = () => {
+      if (disposed) return;
+      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const defaultWsUrl = `${protocol}//${window.location.host}/ws`;
+      const apiBase = getActiveBackendUrl();
+      const wsUrl =
+        (import.meta as any).env?.VITE_WS_URL ||
+        (apiBase ? apiBase.replace(/^http/, 'ws').replace(/\/+$/, '') + '/ws' : defaultWsUrl);
+      try {
+        ws = new WebSocket(wsUrl);
+        ws.onerror = () => {
+          // Backend status is surfaced by loadInitialWorkspace banner
+        };
+        ws.onmessage = (event) => {
+          try {
+            const payload = JSON.parse(event.data);
+            if (payload.type === 'node_start') {
+              updateNodeExecutionState(payload.nodeId, 'running');
+            } else if (payload.type === 'node_finish') {
+              updateNodeExecutionState(payload.nodeId, 'success', payload.data?.durationMs, payload.data?.itemsCount);
+            } else if (payload.type === 'node_error') {
+              updateNodeExecutionState(payload.nodeId, 'error');
+            } else if (payload.type === 'workflow_finish') {
+              setIsRunning(false);
+              setExecutionSummary(payload.data);
+            }
+          } catch {
+            // ignore
           }
-        } catch {
-          // ignore
-        }
-      };
-    } catch {
-      ws = null;
-    }
+        };
+      } catch {
+        ws = null;
+      }
+    };
+
+    void loadInitialWorkspace().then(() => {
+      if (!disposed) {
+        console.info(`[VinceAuto] Active backend: ${getActiveBackendLabel()} (${getActiveBackendUrl() || 'local proxy'})`);
+        connectWs();
+      }
+    });
 
     // Keyboard shortcut N to open nodes panel (Image 1)
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -371,6 +381,7 @@ export function App() {
     window.addEventListener('keydown', handleKeyDown);
 
     return () => {
+      disposed = true;
       window.removeEventListener('keydown', handleKeyDown);
       if (ws) ws.close();
     };
