@@ -11,7 +11,7 @@ import {
   BackgroundVariant,
 } from '@xyflow/react';
 import axios from 'axios';
-import { Loader2 } from 'lucide-react';
+import { Loader2, AlertTriangle, RefreshCw, X } from 'lucide-react';
 import { VinceCustomNode } from './components/canvas/VinceCustomNode';
 import { StickyNoteNode } from './components/canvas/StickyNoteNode';
 import {
@@ -119,7 +119,15 @@ export function App() {
   const [selectedAgentLog, setSelectedAgentLog] = useState<IAIAgentProjectLog | null>(null);
   const [showCredentials, setShowCredentials] = useState(false);
   const [showAccountsHub, setShowAccountsHub] = useState(false);
-  const [showOmniChatHub, setShowOmniChatHub] = useState(false);
+  const [showOmniChatHub, setShowOmniChatHub] = useState(() =>
+    typeof window !== 'undefined' && /^\/socialmedia\/?$/i.test(window.location.pathname)
+  );
+  const [backendError, setBackendError] = useState<{
+    status?: number;
+    message: string;
+    usingCache: boolean;
+  } | null>(null);
+  const [retryingBackend, setRetryingBackend] = useState(false);
   const [showExecutionsList, setShowExecutionsList] = useState(false);
   const [showLogsDrawer, setShowLogsDrawer] = useState(false);
   const [showTemplatesModal, setShowTemplatesModal] = useState(false);
@@ -159,78 +167,164 @@ export function App() {
     }
   };
 
+  const applyLoadedProjects = (projs: IProject[]) => {
+    setProjects(projs);
+    const firstProj = projs[0];
+    setSelectedProjectId(firstProj.id);
+
+    let lastId: string | null = null;
+    try {
+      lastId = localStorage.getItem('vinceauto:lastWorkflowId');
+    } catch {
+      lastId = null;
+    }
+    const allWfs = projs.flatMap((p) => p.workflows || []);
+    const lastWf = lastId ? allWfs.find((w) => w.id === lastId) : undefined;
+    const firstWf = lastWf || firstProj.workflows?.[0] || projs.find((p) => p.workflows?.length)?.workflows?.[0];
+    if (lastWf?.projectId) setSelectedProjectId(lastWf.projectId);
+    if (firstWf) {
+      loadWorkflow(firstWf);
+    } else {
+      setCurrentWorkflow(null);
+      setNodes([]);
+      setEdges([]);
+    }
+  };
+
+  const describeBackendFailure = (err: any): { status?: number; message: string } => {
+    const status = err?.response?.status as number | undefined;
+    if (status === 503) {
+      return {
+        status,
+        message: 'Backend trên Render đang bị tạm ngưng (HTTP 503 - Service Suspended / Billing).',
+      };
+    }
+    if (status === 404) {
+      return {
+        status,
+        message: 'Backend chưa cập nhật hoặc thiếu endpoint /api/projects (HTTP 404).',
+      };
+    }
+    if (status && status >= 500) {
+      return {
+        status,
+        message: `Máy chủ Backend đang gặp lỗi (HTTP ${status}).`,
+      };
+    }
+    return {
+      status,
+      message: 'Không kết nối được tới máy chủ Backend.',
+    };
+  };
+
+  const loadInitialWorkspace = useCallback(async () => {
+    setRetryingBackend(true);
+    try {
+      axios
+        .get('/api/nodes')
+        .then((res) => {
+          if (res.data?.success) setAvailableNodes(res.data.nodes);
+        })
+        .catch(() => {
+          // Handled via project load status banner
+        });
+
+      const res = await axios.get('/api/projects');
+      let projs: IProject[] = res.data?.success ? res.data.projects || [] : [];
+
+      // If backend was wiped (e.g. Render Free restart without GitHub Gist), auto-restore from browser backup
+      if (projs.length === 0) {
+        try {
+          const rawBackup = localStorage.getItem('vinceauto:projects_backup');
+          const backup: IProject[] = rawBackup ? JSON.parse(rawBackup) : [];
+          if (Array.isArray(backup) && backup.length > 0) {
+            for (const proj of backup) {
+              await axios.post('/api/projects', { id: proj.id, name: proj.name, description: proj.description });
+              for (const wf of proj.workflows || []) {
+                await axios.post('/api/workflows', wf);
+              }
+            }
+            const restored = await axios.get('/api/projects');
+            if (restored.data?.success) projs = restored.data.projects || [];
+          }
+        } catch (restoreErr) {
+          console.warn('Auto-restore from browser backup notice:', restoreErr);
+        }
+      }
+
+      setBackendError(null);
+      if (projs.length > 0) {
+        try {
+          localStorage.setItem('vinceauto:projects_backup', JSON.stringify(projs));
+        } catch {
+          // ignore
+        }
+        applyLoadedProjects(projs);
+      } else {
+        setProjects([]);
+        setSelectedProjectId(null);
+        setCurrentWorkflow(null);
+        setNodes([]);
+        setEdges([]);
+      }
+    } catch (err) {
+      console.error('Failed to load projects', err);
+      const info = describeBackendFailure(err);
+      let usedCache = false;
+      try {
+        const rawBackup = localStorage.getItem('vinceauto:projects_backup');
+        const backup: IProject[] = rawBackup ? JSON.parse(rawBackup) : [];
+        if (Array.isArray(backup) && backup.length > 0) {
+          applyLoadedProjects(backup);
+          usedCache = true;
+        }
+      } catch {
+        // ignore invalid cache
+      }
+      setBackendError({
+        status: info.status,
+        message: info.message,
+        usingCache: usedCache,
+      });
+    } finally {
+      setRetryingBackend(false);
+    }
+  }, []);
+
+  // Sync /socialmedia route with OmniChatHubModal
+  const openOmniChat = useCallback(() => {
+    setShowOmniChatHub(true);
+    try {
+      if (window.location.pathname !== '/socialmedia') {
+        window.history.replaceState(null, '', '/socialmedia');
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const closeOmniChat = useCallback(() => {
+    setShowOmniChatHub(false);
+    try {
+      if (/^\/socialmedia\/?$/i.test(window.location.pathname)) {
+        window.history.replaceState(null, '', '/');
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    const handlePopState = () => {
+      setShowOmniChatHub(/^\/socialmedia\/?$/i.test(window.location.pathname));
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
   // Fetch initial data & connect WebSocket
   useEffect(() => {
-    axios.get('/api/nodes').then((res) => {
-      if (res.data?.success) setAvailableNodes(res.data.nodes);
-    });
-
-    const initProjects = async () => {
-      try {
-        const res = await axios.get('/api/projects');
-        let projs: IProject[] = res.data?.success ? res.data.projects || [] : [];
-
-        // If backend was wiped (e.g. Render Free restart without GitHub Gist), auto-restore from browser backup
-        if (projs.length === 0) {
-          try {
-            const rawBackup = localStorage.getItem('vinceauto:projects_backup');
-            const backup: IProject[] = rawBackup ? JSON.parse(rawBackup) : [];
-            if (Array.isArray(backup) && backup.length > 0) {
-              for (const proj of backup) {
-                await axios.post('/api/projects', { id: proj.id, name: proj.name, description: proj.description });
-                for (const wf of proj.workflows || []) {
-                  await axios.post('/api/workflows', wf);
-                }
-              }
-              const restored = await axios.get('/api/projects');
-              if (restored.data?.success) projs = restored.data.projects || [];
-            }
-          } catch (restoreErr) {
-            console.warn('Auto-restore from browser backup notice:', restoreErr);
-          }
-        }
-
-        if (projs.length > 0) {
-          setProjects(projs);
-          try {
-            localStorage.setItem('vinceauto:projects_backup', JSON.stringify(projs));
-          } catch {
-            // ignore
-          }
-          const firstProj = projs[0];
-          setSelectedProjectId(firstProj.id);
-
-          // Re-open the last workflow the user worked on (fresh from backend), else the first one
-          let lastId: string | null = null;
-          try {
-            lastId = localStorage.getItem('vinceauto:lastWorkflowId');
-          } catch {
-            lastId = null;
-          }
-          const allWfs = projs.flatMap((p) => p.workflows || []);
-          const lastWf = lastId ? allWfs.find((w) => w.id === lastId) : undefined;
-          const firstWf = lastWf || firstProj.workflows?.[0] || projs.find((p) => p.workflows?.length)?.workflows?.[0];
-          if (lastWf?.projectId) setSelectedProjectId(lastWf.projectId);
-          if (firstWf) {
-            loadWorkflow(firstWf);
-          } else {
-            setCurrentWorkflow(null);
-            setNodes([]);
-            setEdges([]);
-          }
-        } else {
-          setProjects([]);
-          setSelectedProjectId(null);
-          setCurrentWorkflow(null);
-          setNodes([]);
-          setEdges([]);
-        }
-      } catch (err) {
-        console.error('Failed to load projects', err);
-      }
-    };
-
-    initProjects();
+    void loadInitialWorkspace();
 
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const defaultWsUrl = `${protocol}//${window.location.host}/ws`;
@@ -240,7 +334,32 @@ export function App() {
     const wsUrl =
       (import.meta as any).env?.VITE_WS_URL ||
       (apiBase ? apiBase.replace(/^http/, 'ws').replace(/\/+$/, '') + '/ws' : defaultWsUrl);
-    const ws = new WebSocket(wsUrl);
+    let ws: WebSocket | null = null;
+    try {
+      ws = new WebSocket(wsUrl);
+      ws.onerror = () => {
+        // Backend status is surfaced by loadInitialWorkspace banner
+      };
+      ws.onmessage = (event) => {
+        try {
+          const payload = JSON.parse(event.data);
+          if (payload.type === 'node_start') {
+            updateNodeExecutionState(payload.nodeId, 'running');
+          } else if (payload.type === 'node_finish') {
+            updateNodeExecutionState(payload.nodeId, 'success', payload.data?.durationMs, payload.data?.itemsCount);
+          } else if (payload.type === 'node_error') {
+            updateNodeExecutionState(payload.nodeId, 'error');
+          } else if (payload.type === 'workflow_finish') {
+            setIsRunning(false);
+            setExecutionSummary(payload.data);
+          }
+        } catch {
+          // ignore
+        }
+      };
+    } catch {
+      ws = null;
+    }
 
     // Keyboard shortcut N to open nodes panel (Image 1)
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -251,29 +370,11 @@ export function App() {
     };
     window.addEventListener('keydown', handleKeyDown);
 
-    ws.onmessage = (event) => {
-      try {
-        const payload = JSON.parse(event.data);
-        if (payload.type === 'node_start') {
-          updateNodeExecutionState(payload.nodeId, 'running');
-        } else if (payload.type === 'node_finish') {
-          updateNodeExecutionState(payload.nodeId, 'success', payload.data?.durationMs, payload.data?.itemsCount);
-        } else if (payload.type === 'node_error') {
-          updateNodeExecutionState(payload.nodeId, 'error');
-        } else if (payload.type === 'workflow_finish') {
-          setIsRunning(false);
-          setExecutionSummary(payload.data);
-        }
-      } catch {
-        // ignore
-      }
-    };
-
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
-      ws.close();
+      if (ws) ws.close();
     };
-  }, []);
+  }, [loadInitialWorkspace]);
 
   // Listen for custom node toolbar and trigger events
   useEffect(() => {
@@ -1060,10 +1161,42 @@ export function App() {
           onOpenVersions={() => setShowVersionsModal(true)}
           onOpenTables={() => setShowTablesModal(true)}
           onOpenAccounts={() => setShowAccountsHub(true)}
-          onOpenOmniChat={() => setShowOmniChatHub(true)}
+          onOpenOmniChat={openOmniChat}
           onOpenVault={() => setShowVaultModal(true)}
           isRunning={isRunning}
         />
+
+        {/* Backend Outage Banner (surfaces 503 / network errors instead of silent blank canvas) */}
+        {backendError && (
+          <div className="bg-amber-500/15 border-b border-amber-500/40 px-4 py-2 flex items-center justify-between gap-3 text-xs text-amber-100 z-20 shrink-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+              <span className="truncate">
+                <strong className="font-semibold">{backendError.message}</strong>{' '}
+                {backendError.usingCache
+                  ? 'Đang hiển thị bản lưu dự phòng trên trình duyệt (chỉ xem).'
+                  : 'Dữ liệu dự án & workflow cũ vẫn an toàn trên GitHub Gist và local data/.'}
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                onClick={() => void loadInitialWorkspace()}
+                disabled={retryingBackend}
+                className="flex items-center gap-1 px-2.5 py-1 rounded-md bg-amber-500/25 hover:bg-amber-500/40 border border-amber-400/50 text-amber-50 font-semibold transition-colors disabled:opacity-50 cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${retryingBackend ? 'animate-spin' : ''}`} />
+                <span>Thử lại</span>
+              </button>
+              <button
+                onClick={() => setBackendError(null)}
+                className="p-1 rounded hover:bg-amber-500/20 text-amber-200 cursor-pointer"
+                title="Đóng thông báo"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* 3. The Canvas Area (Screenshot 3) */}
         <div
@@ -1249,7 +1382,7 @@ export function App() {
 
           {/* OmniChat Hub Modal (cloned from revidapi-kenh-chat v1.5.8) */}
           {showOmniChatHub && (
-            <OmniChatHubModal onClose={() => setShowOmniChatHub(false)} />
+            <OmniChatHubModal onClose={closeOmniChat} />
           )}
 
           {/* Executions History Modal */}
